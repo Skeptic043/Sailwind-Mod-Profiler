@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <ReferenceDir Condition="'$(ReferenceDir)' == ''">$(MSBuildThisFileDirectory)..\..\.local\references</ReferenceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Mono.Cecil"><HintPath>$(ReferenceDir)\Mono.Cecil.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

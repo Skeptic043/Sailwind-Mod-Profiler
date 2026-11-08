@@ -1,0 +1,16 @@
+/.local/
+/bin/
+/obj/
+/artifacts/
+/src/**/bin/
+/src/**/obj/
+/tests/**/bin/
+/tests/**/obj/
+/AGENTS.md
+/.agents/
+/.codex/
+*.user
+*.suo
+*.log
+.DS_Store
+Thumbs.db

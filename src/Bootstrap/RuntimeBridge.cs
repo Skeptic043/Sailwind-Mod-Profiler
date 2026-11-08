@@ -1,0 +1,89 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+
+namespace SailwindModProfiler.Runtime
+{
+    public static class RuntimeBridge
+    {
+        private static readonly ProfilerAccumulator Accumulator = new ProfilerAccumulator();
+        private static volatile bool available;
+        private static volatile bool armed;
+        private static volatile bool capturing;
+        private static string problem;
+        private static int mainThreadId;
+        private static int currentFrame = -1;
+
+        public static bool Available => available;
+        public static bool Armed => armed;
+        public static bool Capturing => capturing;
+        public static string Problem => problem;
+        public static long Frequency => Stopwatch.Frequency;
+
+        internal static ProfilerAccumulator Store => Accumulator;
+        internal static int MainThreadId => mainThreadId;
+        internal static int CurrentFrame => currentFrame;
+
+        internal static void Initialize(bool shouldArm, bool captureStartup)
+        {
+            mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            armed = shouldArm;
+            capturing = shouldArm && captureStartup;
+            Accumulator.SetCapturing(capturing);
+            available = true;
+        }
+
+        internal static void Disable(string reason)
+        {
+            problem = reason;
+            available = false;
+            armed = false;
+            capturing = false;
+            Accumulator.SetCapturing(false);
+        }
+
+        public static void SetMainThread(int managedThreadId) => mainThreadId = managedThreadId;
+
+        public static void BeginFrame(int frame)
+        {
+            currentFrame = frame;
+        }
+
+        public static void StartCapture()
+        {
+            if (!available || !armed) return;
+            Accumulator.ResetSession();
+            capturing = true;
+            Accumulator.SetCapturing(true);
+        }
+
+        public static void StopCapture()
+        {
+            capturing = false;
+            Accumulator.SetCapturing(false);
+        }
+
+        public static string DrainFrameJson(int frame)
+        {
+            FrameCapture capture = Accumulator.DrainFrame(frame);
+            return CaptureJson.HasData(capture) ? CaptureJson.Frame(capture, Stopwatch.Frequency) : null;
+        }
+
+        public static string DrainFrameJson(int frame, double frameMilliseconds, long monoUsedBytes,
+            int generationZeroCollections)
+        {
+            FrameCapture capture = Accumulator.DrainFrame(frame);
+            return CaptureJson.HasData(capture)
+                ? CaptureJson.Frame(capture, Stopwatch.Frequency, frameMilliseconds, monoUsedBytes,
+                    generationZeroCollections)
+                : null;
+        }
+
+        public static string SessionSummaryJson() =>
+            CaptureJson.Summary(Accumulator.SnapshotSession(), Stopwatch.Frequency);
+
+        public static string CoverageJson() => Instrumentation.CoverageJson();
+
+        public static string[] InstrumentedPlugins() => Instrumentation.PluginNames().ToArray();
+    }
+}

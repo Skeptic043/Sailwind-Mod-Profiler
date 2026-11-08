@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net471</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>SailwindModProfiler</AssemblyName>
+    <RootNamespace>SailwindModProfiler</RootNamespace>
+    <GameManagedDir Condition="'$(GameManagedDir)' == ''">C:\Steam Games\steamapps\common\Sailwind\Sailwind_Data\Managed</GameManagedDir>
+    <ReferenceDir Condition="'$(ReferenceDir)' == ''">$(MSBuildProjectDirectory)\..\..\.local\references</ReferenceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="..\Bootstrap\CaptureJson.cs" Link="Runtime\CaptureJson.cs" />
+    <Compile Include="..\Bootstrap\EarlyProfiler.cs" Link="Runtime\EarlyProfiler.cs" />
+    <Compile Include="..\Bootstrap\Instrumentation.cs" Link="Runtime\Instrumentation.cs" />
+    <Compile Include="..\Bootstrap\PersonalModCatalog.cs" Link="Runtime\PersonalModCatalog.cs" />
+    <Compile Include="..\Bootstrap\ProfilerAccumulator.cs" Link="Runtime\ProfilerAccumulator.cs" />
+    <Compile Include="..\Bootstrap\RuntimeBridge.cs" Link="Runtime\RuntimeBridge.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="BepInEx"><HintPath>$(ReferenceDir)\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(ReferenceDir)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(GameManagedDir)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManagedDir)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

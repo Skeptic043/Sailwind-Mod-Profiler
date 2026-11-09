@@ -2,7 +2,7 @@
 
 Sailwind Mod Profiler records timing data for my publicly released original Sailwind mods without requiring any changes or profiler dependencies in those mods. It ignores other mods for selection purposes, although their work can still be part of the frame time surrounding a measured callback.
 
-This is currently a local test build. Its instrumentation and Mod Synchronizer package import have offline coverage, and versions 0.1.1 and 0.1.2 completed installed Sailwind captures. Version 0.1.3's thread separation and per-sample unhooking still need an installed capture.
+This is currently a local test build. Its instrumentation and Mod Synchronizer package import have offline coverage, and versions 0.1.1 to 0.1.3 completed installed Sailwind captures. Version 0.1.4 adds Custom Paintings and a lower per-sample limit, which still need an installed capture.
 
 ## Install
 
@@ -26,9 +26,9 @@ This is targeted diagnostic coverage, not complete CPU attribution. Another mod 
 
 Main-thread time is the frame cost and is what the per-frame records, the summary totals and the main hotspot lists show. Calls on audio and worker threads are reported separately under `background` and `background_by_total`. Those figures are wall time, so a decoder loop that runs for the whole capture reports its full lifetime there.
 
-A method called more than 100,000 times per second, such as a per-sample audio helper, costs more to time than to run. The profiler removes its hooks during the capture, logs that it did so, and lists it under `unhooked` in the summary. Its time stays included in the methods that call it.
+A method called more than 20,000 times per second, such as a per-sample audio helper, costs more to time than to run. The profiler removes its hooks during the capture, logs that it did so, and lists it under `unhooked` in the summary. Its time stays included in the methods that call it.
 
-The current target list contains Alarm Clock, Drop Safety, Sailwind Fast Forward, New Beginnings, Sailwind Radio, Sailwind Receipt Alert, Ship Shuffle, Shipyard Refund and Shipyard Pause. Unreleased projects and modified or maintained versions of somebody else's mods are intentionally excluded.
+The current target list contains Alarm Clock, Custom Paintings, Drop Safety, Sailwind Fast Forward, New Beginnings, Sailwind Radio, Sailwind Receipt Alert, Ship Shuffle, Shipyard Refund and Shipyard Pause. Unreleased projects and modified or maintained versions of somebody else's mods are intentionally excluded.
 
 ## Configuration
 

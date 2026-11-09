@@ -18,8 +18,8 @@ internal static class Program
             "modified Dinghies plugin is excluded");
         Check(!PersonalModCatalog.TryGet("com.skeptic043.sailwind.shatteredseascompatibility", out _),
             "modified Shattered Seas plugin is excluded");
-        Check(!PersonalModCatalog.TryGet("com.skeptic043.sailwind.custompaintings", out _),
-            "modified Custom Paintings plugin is excluded");
+        Check(PersonalModCatalog.TryGet("com.skeptic043.sailwind.custompaintings", out var paintings) &&
+            paintings.Name == "Custom Paintings", "personal Custom Paintings is selected");
         Check(!PersonalModCatalog.TryGet("com.skeptic043.sailwind.lanternfuelcontrol", out _),
             "unreleased Lantern Fuel Control plugin is excluded");
         Check(!PersonalModCatalog.TryGet("somebody.else.mod", out _), "third-party plugin is excluded");

@@ -19,7 +19,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = "com.skeptic043.sailwind.modprofiler";
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.1.3";
+        public const string Version = "0.1.4";
 
         private ConfigEntry<bool> armOnStartup;
         private ConfigEntry<bool> captureStartup;

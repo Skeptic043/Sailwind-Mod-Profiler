@@ -85,8 +85,9 @@ namespace SailwindModProfiler.Runtime
         public static string HotspotsJson() =>
             CaptureJson.Hotspots(Accumulator.SnapshotSession(), Accumulator.SnapshotBackground(), Stopwatch.Frequency);
 
-        // Faster than any per-frame or per-event call in the profiled mods, slower than per-sample audio helpers.
-        internal const double UnhookCallsPerSecond = 100000;
+        // Above any per-frame or per-event rate in the profiled mods (about 6,000/s at most), below any per-sample
+        // audio helper (one mono 22 kHz stream is 22,050/s).
+        internal const double UnhookCallsPerSecond = 20000;
 
         public static string[] UnhookHighFrequencyMethods() => UnhookHighFrequencyMethods(Stopwatch.GetTimestamp());
 

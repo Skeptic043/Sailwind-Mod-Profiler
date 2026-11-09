@@ -23,6 +23,7 @@ namespace SailwindModProfiler.Runtime
             new Dictionary<string, PersonalMod>(StringComparer.OrdinalIgnoreCase)
             {
                 ["com.skeptic043.sailwind.alarmclock"] = new PersonalMod("com.skeptic043.sailwind.alarmclock", "Alarm Clock"),
+                ["com.skeptic043.sailwind.custompaintings"] = new PersonalMod("com.skeptic043.sailwind.custompaintings", "Custom Paintings"),
                 ["com.skeptic043.sailwind.dropsafety"] = new PersonalMod("com.skeptic043.sailwind.dropsafety", "Drop Safety"),
                 ["local.sailwind.fastforward"] = new PersonalMod("local.sailwind.fastforward", "Sailwind Fast Forward"),
                 ["com.skeptic043.sailwind.newbeginnings"] = new PersonalMod("com.skeptic043.sailwind.newbeginnings", "New Beginnings"),

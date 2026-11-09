@@ -11,7 +11,7 @@ namespace SailwindModProfiler.Runtime
 
         internal static ManualLogSource Log { get; private set; }
 
-        internal static void Initialize(bool armed, bool captureStartup, string deepGuid)
+        internal static void Initialize(bool armed, bool captureStartup)
         {
             if (initialized) return;
             initialized = true;
@@ -24,7 +24,7 @@ namespace SailwindModProfiler.Runtime
                     Log.LogInfo("Profiler is not armed. No mod methods will be patched this run.");
                     return;
                 }
-                Instrumentation.Initialize(deepGuid);
+                Instrumentation.Initialize();
             }
             catch (Exception error)
             {

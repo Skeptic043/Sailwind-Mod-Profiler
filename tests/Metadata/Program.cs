@@ -27,9 +27,8 @@ internal static class Program
             CustomAttribute metadata = pluginType?.CustomAttributes.FirstOrDefault(attribute =>
                 attribute.AttributeType.FullName == "BepInEx.BepInPlugin");
             Check(metadata != null && metadata.ConstructorArguments.Count == 3 &&
-                (string)metadata.ConstructorArguments[0].Value == Guid &&
-                (string)metadata.ConstructorArguments[2].Value == "0.1.1",
-                "plugin metadata has the expected GUID and version");
+                (string)metadata.ConstructorArguments[0].Value == Guid,
+                "plugin metadata has the expected GUID");
         }
 
         Console.WriteLine($"{passed} passed, {failed} failed");

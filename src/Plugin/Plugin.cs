@@ -19,11 +19,10 @@ namespace SailwindModProfiler
     {
         public const string Guid = "com.skeptic043.sailwind.modprofiler";
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.3";
 
         private ConfigEntry<bool> armOnStartup;
         private ConfigEntry<bool> captureStartup;
-        private ConfigEntry<string> deepProfileGuid;
         private ConfigEntry<KeyCode> toggleKey;
         private ConfigEntry<int> captureSeconds;
         private StreamWriter output;
@@ -38,15 +37,13 @@ namespace SailwindModProfiler
                 "Install timing hooks when the profiler loads. Changing this setting requires a game restart.");
             captureStartup = Config.Bind("Capture", "CaptureStartup", true,
                 "Begin collecting measurements as soon as instrumentation is ready.");
-            deepProfileGuid = Config.Bind("Capture", "DeepProfileGuid", "",
-                "Optional exact personal plugin GUID for method-level deep profiling. Leave empty for boundary profiling.");
             toggleKey = Config.Bind("Controls", "ToggleKey", KeyCode.F10,
                 "Start or stop a profiler capture.");
             captureSeconds = Config.Bind("Capture", "CaptureSeconds", 120,
                 new ConfigDescription("Automatically stop a capture after this many seconds. Set zero to stop only with the toggle key.",
                     new AcceptableValueRange<int>(0, 600)));
 
-            EarlyProfiler.Initialize(armOnStartup.Value, captureStartup.Value, deepProfileGuid.Value?.Trim());
+            EarlyProfiler.Initialize(armOnStartup.Value, captureStartup.Value);
             RuntimeBridge.SetMainThread(Thread.CurrentThread.ManagedThreadId);
             if (!RuntimeBridge.Available)
             {
@@ -70,6 +67,9 @@ namespace SailwindModProfiler
         {
             if (!RuntimeBridge.Available || !RuntimeBridge.Armed) return;
             int frame = Time.frameCount;
+            if (output != null)
+                foreach (string method in RuntimeBridge.UnhookHighFrequencyMethods())
+                    Logger.LogInfo("Stopped timing " + method + " because it runs at per-sample rates; its callers include its time.");
             if (previousFrame >= 0 && output != null)
             {
                 string line = RuntimeBridge.DrainFrameJson(previousFrame, Time.unscaledDeltaTime * 1000.0,
@@ -124,6 +124,7 @@ namespace SailwindModProfiler
             RuntimeBridge.StopCapture();
             output.WriteLine(RuntimeBridge.CoverageJson());
             output.WriteLine(RuntimeBridge.SessionSummaryJson());
+            output.WriteLine(RuntimeBridge.HotspotsJson());
             output.WriteLine("{\"type\":\"end\",\"reason\":\"" + Escape(reason) + "\"}");
             output.Dispose();
             output = null;
@@ -133,10 +134,10 @@ namespace SailwindModProfiler
         private string Header(string reason)
         {
             string mods = string.Join(",", RuntimeBridge.InstrumentedPlugins().Select(name => "\"" + Escape(name) + "\""));
-            return "{\"type\":\"header\",\"schema\":1,\"profiler_version\":\"" + Version +
+            return "{\"type\":\"header\",\"schema\":3,\"profiler_version\":\"" + Version +
                 "\",\"reason\":\"" + Escape(reason) + "\",\"unity\":\"" + Escape(Application.unityVersion) +
-                "\",\"game_version\":\"" + Escape(Application.version) + "\",\"deep_guid\":\"" +
-                Escape(deepProfileGuid.Value) + "\",\"initial_plugins\":[" + mods + "]}";
+                "\",\"game_version\":\"" + Escape(Application.version) +
+                "\",\"method_detail\":true,\"scope\":\"all-public-original-mods\",\"initial_plugins\":[" + mods + "]}";
         }
 
         private void OnApplicationQuit() => StopCapture("application quit");

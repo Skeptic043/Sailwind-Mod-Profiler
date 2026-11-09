@@ -1,9 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using BepInEx;
@@ -18,7 +18,6 @@ namespace SailwindModProfiler.Runtime
             internal Assembly Assembly;
             internal PersonalMod Mod;
             internal int PluginId;
-            internal bool Deep;
             internal int Patched;
             internal int Skipped;
             internal readonly List<string> Methods = new List<string>();
@@ -26,21 +25,16 @@ namespace SailwindModProfiler.Runtime
 
         private static readonly object Gate = new object();
         private static readonly Dictionary<Assembly, TargetAssembly> Targets = new Dictionary<Assembly, TargetAssembly>();
-        private static readonly Dictionary<MethodBase, int> Methods = new Dictionary<MethodBase, int>();
-        private static readonly string[] UnityMessages =
-        {
-            "Awake", "Start", "Update", "FixedUpdate", "LateUpdate", "OnGUI", "OnEnable", "OnDisable",
-            "OnDestroy", "OnApplicationFocus", "OnApplicationPause", "OnApplicationQuit"
-        };
+        // Read lock-free by every timed call, including audio and worker threads.
+        private static readonly ConcurrentDictionary<MethodBase, int> Methods = new ConcurrentDictionary<MethodBase, int>();
+        private static readonly Dictionary<int, MethodBase> MethodsById = new Dictionary<int, MethodBase>();
         private static Harmony harmony;
-        private static string deepGuid;
         private static bool ready;
         [ThreadStatic] private static bool installing;
 
-        internal static void Initialize(string selectedDeepGuid)
+        internal static void Initialize()
         {
             if (ready) return;
-            deepGuid = selectedDeepGuid ?? "";
             harmony = new Harmony(EarlyProfiler.PluginGuid + ".runtime");
             InstallHarmonyObserver();
             AppDomain.CurrentDomain.AssemblyLoad += AssemblyLoaded;
@@ -64,7 +58,7 @@ namespace SailwindModProfiler.Runtime
                 TargetAssembly target = targets[i];
                 text.Append("{\"guid\":\"").Append(Escape(target.Mod.Guid))
                     .Append("\",\"name\":\"").Append(Escape(target.Mod.Name))
-                    .Append("\",\"deep\":").Append(target.Deep ? "true" : "false")
+                    .Append("\",\"deep\":true")
                     .Append(",\"patched\":").Append(target.Patched)
                     .Append(",\"skipped\":").Append(target.Skipped)
                     .Append(",\"methods\":[");
@@ -111,8 +105,7 @@ namespace SailwindModProfiler.Runtime
                 {
                     Assembly = assembly,
                     Mod = mod,
-                    PluginId = RuntimeBridge.Store.RegisterPlugin(mod.Guid, mod.Name),
-                    Deep = string.Equals(deepGuid, mod.Guid, StringComparison.OrdinalIgnoreCase)
+                    PluginId = RuntimeBridge.Store.RegisterPlugin(mod.Guid, mod.Name)
                 };
                 Targets.Add(assembly, target);
             }
@@ -120,9 +113,6 @@ namespace SailwindModProfiler.Runtime
             foreach (Type type in types)
             {
                 if (type == null) continue;
-                bool behaviour = IsBehaviour(type);
-                bool patchType = HasAttribute(type, "HarmonyLib.HarmonyPatch");
-                bool iterator = IsIterator(type);
                 MethodInfo[] methods;
                 try
                 {
@@ -136,18 +126,13 @@ namespace SailwindModProfiler.Runtime
                 }
                 foreach (MethodInfo method in methods)
                 {
-                    bool boundary = target.Deep ||
-                        behaviour && UnityMessages.Contains(method.Name) ||
-                        patchType && IsHarmonyCallback(method) ||
-                        iterator && method.Name == "MoveNext";
-                    if (!boundary) continue;
                     if (EnsureInstrumented(method, target)) target.Patched++;
                     else target.Skipped++;
                 }
             }
             RefreshExistingHarmonyCallbacks(target);
             EarlyProfiler.Log?.LogInfo("Profiling " + mod.Name + " with " + target.Patched +
-                (target.Deep ? " method hooks (deep mode)." : " boundary hooks."));
+                " method hooks.");
         }
 
         private static void RefreshExistingHarmonyCallbacks(TargetAssembly target)
@@ -219,11 +204,13 @@ namespace SailwindModProfiler.Runtime
             catch { return false; }
 
             string signature = Signature(method);
+            int id;
             lock (Gate)
             {
                 if (Methods.ContainsKey(method)) return false;
-                int id = RuntimeBridge.Store.RegisterMethod(target.PluginId, signature);
-                Methods.Add(method, id);
+                id = RuntimeBridge.Store.RegisterMethod(target.PluginId, signature);
+                Methods[method] = id;
+                MethodsById[id] = method;
             }
 
             MethodInfo enter = typeof(Instrumentation).GetMethod(nameof(Enter), BindingFlags.Static | BindingFlags.NonPublic);
@@ -237,7 +224,11 @@ namespace SailwindModProfiler.Runtime
             }
             catch (Exception error)
             {
-                lock (Gate) Methods.Remove(method);
+                lock (Gate)
+                {
+                    Methods.TryRemove(method, out _);
+                    MethodsById.Remove(id);
+                }
                 EarlyProfiler.Log?.LogWarning("Could not profile " + signature + ": " +
                     error.GetBaseException().Message);
                 return false;
@@ -245,61 +236,51 @@ namespace SailwindModProfiler.Runtime
             finally { installing = false; }
         }
 
-        private static void Enter(MethodBase __originalMethod, out ScopeToken __state)
+        // Returns the signature when the timing hooks were removed, or null. A failure is logged once and not
+        // retried; if only the Exit finalizer remains it receives inactive tokens and records nothing.
+        internal static string Unhook(int id)
         {
-            int id;
+            MethodBase method;
             lock (Gate)
             {
-                if (!Methods.TryGetValue(__originalMethod, out id))
-                {
-                    __state = default;
-                    return;
-                }
+                MethodsById.TryGetValue(id, out method);
+                MethodsById.Remove(id);
             }
-            int thread = Thread.CurrentThread.ManagedThreadId;
-            int frame = thread == RuntimeBridge.MainThreadId ? RuntimeBridge.CurrentFrame : -1;
-            __state = RuntimeBridge.Store.Enter(id, Stopwatch.GetTimestamp(), thread, frame);
+            if (method == null) return null;
+            string signature = Signature((MethodInfo)method);
+            installing = true;
+            try
+            {
+                harmony.Unpatch(method, typeof(Instrumentation).GetMethod(nameof(Enter), BindingFlags.Static | BindingFlags.NonPublic));
+                harmony.Unpatch(method, typeof(Instrumentation).GetMethod(nameof(Exit), BindingFlags.Static | BindingFlags.NonPublic));
+                return signature;
+            }
+            catch (Exception error)
+            {
+                EarlyProfiler.Log?.LogWarning("Could not unhook " + signature + ": " +
+                    error.GetBaseException().Message);
+                return null;
+            }
+            finally { installing = false; }
+        }
+
+        private static void Enter(MethodBase __originalMethod, out ScopeToken __state)
+        {
+            if (!RuntimeBridge.Capturing || !Methods.TryGetValue(__originalMethod, out int id))
+            {
+                __state = default;
+                return;
+            }
+            bool main = Thread.CurrentThread.ManagedThreadId == RuntimeBridge.MainThreadId;
+            __state = RuntimeBridge.Store.Enter(id, Stopwatch.GetTimestamp(), main);
         }
 
         private static Exception Exit(MethodBase __originalMethod, ScopeToken __state, Exception __exception)
         {
-            int thread = Thread.CurrentThread.ManagedThreadId;
-            int frame = thread == RuntimeBridge.MainThreadId ? RuntimeBridge.CurrentFrame : -1;
-            RuntimeBridge.Store.Exit(__state, Stopwatch.GetTimestamp(), thread, frame);
+            if (!__state.Active) return __exception;
+            int frame = __state.MainThread ? RuntimeBridge.CurrentFrame : -1;
+            RuntimeBridge.Store.Exit(__state, Stopwatch.GetTimestamp(), frame);
             return __exception;
-        }
-
-        private static bool IsHarmonyCallback(MethodInfo method) =>
-            method.Name == "Prefix" || method.Name == "Postfix" || method.Name == "Finalizer" ||
-            HasAttribute(method, "HarmonyLib.HarmonyPrefix") || HasAttribute(method, "HarmonyLib.HarmonyPostfix") ||
-            HasAttribute(method, "HarmonyLib.HarmonyFinalizer");
-
-        private static bool IsBehaviour(Type type)
-        {
-            try
-            {
-                for (Type current = type; current != null; current = current.BaseType)
-                    if (current.FullName == "UnityEngine.MonoBehaviour" || current.FullName == "BepInEx.BaseUnityPlugin")
-                        return true;
-            }
-            catch { }
-            return false;
-        }
-
-        private static bool IsIterator(Type type)
-        {
-            try
-            {
-                return (type.Name.Contains("<") || HasAttribute(type, typeof(CompilerGeneratedAttribute).FullName)) &&
-                    type.GetInterfaces().Any(value => value.FullName == "System.Collections.IEnumerator");
-            }
-            catch { return false; }
-        }
-
-        private static bool HasAttribute(MemberInfo member, string fullName)
-        {
-            try { return member.GetCustomAttributes(false).Any(value => value.GetType().FullName == fullName); }
-            catch { return false; }
         }
 
         private static Type[] Types(Assembly assembly)

@@ -80,7 +80,30 @@ namespace SailwindModProfiler.Runtime
         }
 
         public static string SessionSummaryJson() =>
-            CaptureJson.Summary(Accumulator.SnapshotSession(), Stopwatch.Frequency);
+            CaptureJson.Summary(Accumulator.SnapshotSession(), Accumulator.SnapshotBackground(), Stopwatch.Frequency);
+
+        public static string HotspotsJson() =>
+            CaptureJson.Hotspots(Accumulator.SnapshotSession(), Accumulator.SnapshotBackground(), Stopwatch.Frequency);
+
+        // Faster than any per-frame or per-event call in the profiled mods, slower than per-sample audio helpers.
+        internal const double UnhookCallsPerSecond = 100000;
+
+        public static string[] UnhookHighFrequencyMethods() => UnhookHighFrequencyMethods(Stopwatch.GetTimestamp());
+
+        internal static string[] UnhookHighFrequencyMethods(long now)
+        {
+            int[] methods = Accumulator.TakeHighFrequency(now, Stopwatch.Frequency, UnhookCallsPerSecond);
+            if (methods.Length == 0) return Array.Empty<string>();
+            var removed = new System.Collections.Generic.List<string>();
+            foreach (int method in methods)
+            {
+                string signature = Instrumentation.Unhook(method);
+                if (signature == null) continue;
+                Accumulator.MarkUnhooked(method);
+                removed.Add(signature);
+            }
+            return removed.ToArray();
+        }
 
         public static string CoverageJson() => Instrumentation.CoverageJson();
 

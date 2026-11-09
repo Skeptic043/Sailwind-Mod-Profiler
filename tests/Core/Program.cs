@@ -29,10 +29,10 @@ internal static class Program
         int outer = profiler.RegisterMethod(plugin, "Personal.Plugin.Update");
         int inner = profiler.RegisterMethod(plugin, "Personal.Helper.Tick");
         profiler.SetCapturing(true);
-        var outerScope = profiler.Enter(outer, 100, threadId: 1, frame: 7);
-        var innerScope = profiler.Enter(inner, 110, threadId: 1, frame: 7);
-        profiler.Exit(innerScope, 130, threadId: 1, frame: 7);
-        profiler.Exit(outerScope, 160, threadId: 1, frame: 7);
+        var outerScope = profiler.Enter(outer, 100, mainThread: true);
+        var innerScope = profiler.Enter(inner, 110, mainThread: true);
+        profiler.Exit(innerScope, 130, frame: 7);
+        profiler.Exit(outerScope, 160, frame: 7);
 
         var frame = profiler.DrainFrame(7);
         Check(frame.Methods[outer].Calls == 1 && frame.Methods[outer].Ticks == 60,
@@ -42,10 +42,57 @@ internal static class Program
         Check(frame.Plugins[plugin].Calls == 1 && frame.Plugins[plugin].Ticks == 60,
             "nested calls are not double-counted in plugin total");
         Check(frame.OwnedTicks == 60, "nested calls are not double-counted in owned total");
+        string hotspots = CaptureJson.Hotspots(frame, profiler.SnapshotBackground(), 1_000_000);
+        Check(hotspots.Contains("\"type\":\"hotspots\"") &&
+            hotspots.Contains("Personal.Plugin.Update") && hotspots.Contains("\"average_us\":60"),
+            "ranked hotspot report includes ordinary method totals and averages");
+        Check(hotspots.IndexOf("Personal.Plugin.Update", StringComparison.Ordinal) <
+            hotspots.IndexOf("Personal.Helper.Tick", StringComparison.Ordinal),
+            "hotspot report ranks methods by inclusive time");
+
+        int worker = profiler.RegisterMethod(plugin, "Personal.Decoder.Run");
+        profiler.Exit(profiler.Enter(worker, 200, mainThread: false), 900_200, frame: -1);
+        string summary = CaptureJson.Summary(profiler.SnapshotSession(), profiler.SnapshotBackground(), 1_000_000);
+        string mainSection = summary.Substring(0, summary.IndexOf("\"background\"", StringComparison.Ordinal));
+        Check(!mainSection.Contains("Personal.Decoder.Run") &&
+            summary.Contains("\"background\":{\"owned_ms\":900,"),
+            "background-thread time is reported apart from main-thread frame cost");
+        string ranked = CaptureJson.Hotspots(profiler.SnapshotSession(), profiler.SnapshotBackground(), 1_000_000);
+        Check(ranked.IndexOf("Personal.Decoder.Run", StringComparison.Ordinal) >
+            ranked.IndexOf("\"background_by_total\"", StringComparison.Ordinal),
+            "background methods are ranked only in the background hotspot list");
+
+        int sample = profiler.RegisterMethod(plugin, "Personal.Filter.Sample");
+        Check(profiler.TakeHighFrequency(1_000_000, 1_000_000, 1000).Length == 0, "first rate check sets a baseline");
+        for (int i = 0; i < 2000; i++)
+            profiler.Exit(profiler.Enter(sample, 0, mainThread: false), 1, frame: -1);
+        profiler.Exit(profiler.Enter(outer, 0, mainThread: true), 1, frame: 9);
+        int[] fast = profiler.TakeHighFrequency(2_000_000, 1_000_000, 1000);
+        Check(fast.Length == 1 && fast[0] == sample, "only a method above the call-rate limit is selected");
+        profiler.MarkUnhooked(sample);
+        Check(!profiler.Enter(sample, 0, mainThread: false).Active, "an unhooked method is no longer timed");
+        summary = CaptureJson.Summary(profiler.SnapshotSession(), profiler.SnapshotBackground(), 1_000_000);
+        Check(summary.Contains("\"method\":\"Personal.Filter.Sample\",\"calls_before_unhook\":2000") &&
+            !summary.Contains("{\"name\":\"Personal.Filter.Sample\""),
+            "summary lists an unhooked method separately from measured methods");
+        Check(CaptureJson.Frame(profiler.DrainFrame(9), 1_000_000).IndexOf("Personal.Filter.Sample",
+            StringComparison.Ordinal) < 0, "per-frame records omit an unhooked method");
+
+        var spanning = profiler.Enter(worker, 0, mainThread: false);
+        profiler.ResetSession();
+        profiler.SetCapturing(true);
+        var fresh = profiler.Enter(outer, 10, mainThread: false);
+        Check(fresh.PluginOutermost && fresh.OwnedOutermost,
+            "a call left running by the previous capture does not nest calls in the next one");
+        profiler.Exit(fresh, 20, frame: -1);
+        profiler.Exit(spanning, 5_000_000, frame: -1);
+        FrameCapture restarted = profiler.SnapshotBackground();
+        Check(restarted.Methods[worker].Calls == 0 && restarted.OwnedTicks == 10,
+            "a call left running by the previous capture is not recorded in the next one");
 
         profiler.SetCapturing(false);
-        var inactive = profiler.Enter(outer, 200, threadId: 1, frame: 8);
-        profiler.Exit(inactive, 250, threadId: 1, frame: 8);
+        var inactive = profiler.Enter(outer, 200, mainThread: true);
+        profiler.Exit(inactive, 250, frame: 8);
         Check(profiler.DrainFrame(8).OwnedTicks == 0, "disabled capture records nothing");
 
         CultureInfo prior = CultureInfo.CurrentCulture;

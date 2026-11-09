@@ -23,6 +23,26 @@ public static class FixtureTarget
     public static int Calls;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Run()
+    {
+        Calls++;
+        HiddenHelper.Run();
+    }
+}
+
+public static class SampleHelper
+{
+    public static int Calls;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Run() => Calls++;
+}
+
+public static class HiddenHelper
+{
+    public static int Calls;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Run() => Calls++;
 }
 

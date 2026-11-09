@@ -2,7 +2,7 @@
 
 Sailwind Mod Profiler records timing data for my publicly released original Sailwind mods without requiring any changes or profiler dependencies in those mods. It ignores other mods for selection purposes, although their work can still be part of the frame time surrounding a measured callback.
 
-This is currently a local test build. Its instrumentation and Mod Synchronizer package import have offline coverage, but it has not yet completed an installed Sailwind capture.
+This is currently a local test build. Its instrumentation and Mod Synchronizer package import have offline coverage, and versions 0.1.1 and 0.1.2 completed installed Sailwind captures. Version 0.1.3's thread separation and per-sample unhooking still need an installed capture.
 
 ## Install
 
@@ -16,13 +16,17 @@ Requires Sailwind with BepInEx 5.
 
 The default configuration starts capturing when the profiler loads and stops after 120 seconds. Press `F10` to stop early or start another capture. Reports are written as JSON Lines files under `BepInEx/SailwindModProfiler/Profiles` in the active Mod Synchronizer instance.
 
-Default boundary profiling measures:
+The profiler measures ordinary methods throughout each selected mod assembly, including:
 
 - Unity lifecycle callbacks such as `Awake`, `Update`, `FixedUpdate` and `OnGUI`
 - Harmony prefixes, postfixes and finalizers, including callbacks registered at runtime
 - coroutine and iterator `MoveNext` methods
 
-This is targeted diagnostic coverage, not complete CPU attribution. A mod can spend time in an unmeasured entry point, and another mod or the game can do work inside a measured call. The report includes the exact callbacks that were instrumented so those limits remain visible.
+This is targeted diagnostic coverage, not complete CPU attribution. Another mod or the game can still do work inside a measured call. The report includes the exact methods that were instrumented and ends with ranked hotspot lists by total time and longest individual call.
+
+Main-thread time is the frame cost and is what the per-frame records, the summary totals and the main hotspot lists show. Calls on audio and worker threads are reported separately under `background` and `background_by_total`. Those figures are wall time, so a decoder loop that runs for the whole capture reports its full lifetime there.
+
+A method called more than 100,000 times per second, such as a per-sample audio helper, costs more to time than to run. The profiler removes its hooks during the capture, logs that it did so, and lists it under `unhooked` in the summary. Its time stays included in the methods that call it.
 
 The current target list contains Alarm Clock, Drop Safety, Sailwind Fast Forward, New Beginnings, Sailwind Radio, Sailwind Receipt Alert, Ship Shuffle, Shipyard Refund and Shipyard Pause. Unreleased projects and modified or maintained versions of somebody else's mods are intentionally excluded.
 
@@ -36,9 +40,8 @@ After the first launch, close the game and edit `BepInEx/config/com.skeptic043.s
 | `CaptureStartup` | `true` | Starts collecting measurements as soon as instrumentation is ready. |
 | `CaptureSeconds` | `120` | Stops a capture after this many seconds. Set `0` to stop only with `F10`. |
 | `ToggleKey` | `F10` | Starts or stops a capture after the game reaches the normal plugin stage. |
-| `DeepProfileGuid` | blank | Instruments eligible methods throughout one allowlisted plugin assembly. Enter its exact GUID and restart. |
 
-Deep profiling adds substantially more hooks and can perturb the result more than boundary profiling. Use it only after a boundary capture identifies one mod that needs a closer look.
+Method-level profiling adds substantially more hooks than boundary-only timing and can perturb the result. Every report identifies this coverage explicitly, so use measured totals to rank candidates and confirm an optimization with a narrower follow-up measurement when the difference is small.
 
 ## Compatibility and limitations
 
@@ -46,7 +49,7 @@ The profiler is intentionally limited to the explicit public-release target list
 
 The profiler instruments personal mod assemblies that are already loaded and watches for the rest as they load. It cannot measure startup work that finished before the profiler itself loaded, but it refreshes existing Harmony callbacks so their later calls are included.
 
-Timing uses `Stopwatch` because Sailwind's player build does not expose Unity's development-build profiler recorders. Nested callbacks are included in individual method timings. Each mod's total avoids double-counting calls nested within that same mod, while `owned_ms` avoids double-counting across all monitored mods. Background-thread calls appear in the session summary but not in per-frame totals.
+Timing uses `Stopwatch` because Sailwind's player build does not expose Unity's development-build profiler recorders. Nested callbacks are included in individual method timings. Each mod's total avoids double-counting calls nested within that same mod, while `owned_ms` avoids double-counting across all monitored mods. Background-thread calls appear only in the summary's `background` section, never in per-frame or main-thread totals.
 
 The current offline tests use BepInEx 5.4.23.5 and its bundled HarmonyX. They also import the finished ZIP with the current Sailwind Mod Synchronizer package code and verify that every packaged runtime file survives. Installed startup, hotkey handling, file output, gameplay overhead and results from each real mod still need in-game acceptance.
 

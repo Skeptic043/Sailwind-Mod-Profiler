@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;
@@ -65,7 +65,8 @@ namespace SailwindModProfiler
 
         private void Awake()
         {
-            toggleKey = Config.Bind("Controls", "ToggleKey", KeyCode.F10,
+            // F10 is one of Sailwind's pause keys, so the defaults use keys the game and common mods leave free.
+            toggleKey = Config.Bind("Controls", "ToggleKey", KeyCode.F3,
                 "Start or stop a profiler capture.");
             captureSeconds = Config.Bind("Capture", "CaptureSeconds", 120,
                 new ConfigDescription("Automatically stop a capture after this many seconds. Set zero to stop only with the toggle key.",
@@ -92,14 +93,10 @@ namespace SailwindModProfiler
                 "A small summary of every run is kept under BepInEx/SailwindModProfiler/Runs either way, for comparing runs.");
             compareRuns = Config.Bind("Results", "CompareRuns", 5,
                 new ConfigDescription("How many recent runs the Compare tab shows.", new AcceptableValueRange<int>(2, 20)));
-            resultsKey = Config.Bind("Controls", "ResultsKey", KeyCode.F11,
+            resultsKey = Config.Bind("Controls", "ResultsKey", KeyCode.Insert,
                 "Show or hide the results window.");
             reportThreshold.SettingChanged += (sender, args) => RefreshResults();
-            compareRuns.SettingChanged += (sender, args) =>
-            {
-                runs = null;
-                RefreshResults();
-            };
+            compareRuns.SettingChanged += (sender, args) => RefreshResults();
 
             EarlyProfiler.Initialize();
             RuntimeBridge.SetMainThread(Thread.CurrentThread.ManagedThreadId);
@@ -382,6 +379,10 @@ namespace SailwindModProfiler
                 Seconds = frames.TotalTicks / (double)result.Frequency,
                 Frames = frames.Frames,
                 FrameMs = Ms(frames.TotalTicks) / count,
+                MedianMs = Ms(frames.FrameTimes.Percentile(0.5)),
+                P95Ms = Ms(frames.FrameTimes.Percentile(0.95)),
+                P99Ms = Ms(frames.FrameTimes.Percentile(0.99)),
+                WorstMs = Ms(frames.FrameTimes.MaximumTicks),
                 GamePhaseMs = frames.GamePhase.Count > 0 ? Ms(frames.GamePhase.TotalTicks) / frames.GamePhase.Count : 0,
                 ModMs = hooked ? Ms(frames.NetOwnedTicks()) / count : (double?)null,
                 HookMs = CaptureReport.HookMs(result) / count,
@@ -427,24 +428,33 @@ namespace SailwindModProfiler
 
         // The results window: the last capture's summary and a comparison with earlier runs.
         private const int WindowId = 0x5A11;
+        // Runs read for both views; CompareRuns is at most this many.
+        private const int PickableRuns = 20;
         private CaptureResult lastResult;
         private ReportOptions lastOptions;
         private string sailText;
         private bool windowOpen;
         private bool showDetails;
         private int windowTab;
+        private bool sideBySide;
         private Rect windowRect;
         private Vector2 scroll;
         private string summaryText;
         private string detailsText;
         private string compareText;
+        private string sideText;
         private string lastLoadedList = "";
         private string combinedText;
-        // Recent runs, read again when the window opens after a new capture or CompareRuns changes.
+        private float copiedUntil;
+        // Recent runs, read again when the window opens after a new capture.
         private System.Collections.Generic.List<RunSummary> runs;
+        private readonly System.Collections.Generic.HashSet<string> chosenRuns =
+            new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         private bool freedCursor;
         private GUIStyle textStyle;
         private GUIStyle windowStyle;
+        private float lineHeight;
+        private float charWidth;
 
         private void OpenWindow()
         {
@@ -497,29 +507,39 @@ namespace SailwindModProfiler
             combinedText = summaryText + Environment.NewLine + detailsText;
             try
             {
-                if (runs == null) runs = RunHistory.Load(RunsDirectory, compareRuns.Value);
-                compareText = RunHistory.Compare(runs, reportThreshold.Value);
+                if (runs == null)
+                {
+                    runs = RunHistory.Load(RunsDirectory, PickableRuns);
+                    // New runs start with the two newest chosen for the side-by-side view.
+                    chosenRuns.Clear();
+                    foreach (RunSummary run in runs.Take(2)) chosenRuns.Add(run.Name);
+                }
+                compareText = RunHistory.Compare(runs.Take(compareRuns.Value).ToList(), reportThreshold.Value);
+                sideText = RunHistory.SideBySide(runs.Where(run => chosenRuns.Contains(run.Name)).ToList(),
+                    reportThreshold.Value);
             }
-            catch (Exception error) { compareText = "Earlier runs could not be read: " + error.GetBaseException().Message; }
+            catch (Exception error)
+            {
+                compareText = sideText = "Earlier runs could not be read: " + error.GetBaseException().Message;
+            }
         }
 
-        private string ShownText() => windowTab == 1 ? compareText : showDetails ? combinedText : summaryText;
+        private string ShownText() => windowTab == 1 ? (sideBySide ? sideText : compareText) :
+            showDetails ? combinedText : summaryText;
 
-        // IMGUI cannot draw one very long label, so the text is drawn in blocks of lines.
-        private string shownSource;
-        private string[] shownBlocks = new string[0];
+        // The shown text broken to the window width, so it never scrolls sideways.
+        private string fittedSource;
+        private int fittedColumns;
+        private string[] fittedLines = new string[0];
 
-        private string[] ShownBlocks()
+        private string[] FittedLines(int columns)
         {
             string text = ShownText() ?? "";
-            if (ReferenceEquals(text, shownSource)) return shownBlocks;
-            shownSource = text;
-            string[] lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-            var blocks = new System.Collections.Generic.List<string>();
-            for (int i = 0; i < lines.Length; i += 40)
-                blocks.Add(string.Join("\n", lines, i, Math.Min(40, lines.Length - i)));
-            shownBlocks = blocks.ToArray();
-            return shownBlocks;
+            if (ReferenceEquals(text, fittedSource) && columns == fittedColumns) return fittedLines;
+            fittedSource = text;
+            fittedColumns = columns;
+            fittedLines = CaptureReport.Fit(text.TrimEnd(), columns);
+            return fittedLines;
         }
 
         private void DrawResults()
@@ -536,8 +556,8 @@ namespace SailwindModProfiler
                 windowStyle.onNormal.textColor = Color.white;
                 textStyle = new GUIStyle(GUI.skin.label)
                 {
-                    fontSize = 14, wordWrap = false, richText = false,
-                    margin = new RectOffset(4, 4, 0, 0), padding = new RectOffset(0, 0, 0, 0)
+                    fontSize = 14, wordWrap = false, richText = false, clipping = TextClipping.Clip,
+                    margin = new RectOffset(0, 0, 0, 0), padding = new RectOffset(0, 0, 0, 0)
                 };
                 textStyle.normal.textColor = new Color(0.92f, 0.92f, 0.92f);
                 // Columns line up only in a fixed-width font; the first one installed is used.
@@ -551,12 +571,21 @@ namespace SailwindModProfiler
         {
             GUILayout.Space(6);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(windowTab == 0, "This run", GUI.skin.button, GUILayout.Width(110))) SwitchTab(0);
-            if (GUILayout.Toggle(windowTab == 1, "Compare", GUI.skin.button, GUILayout.Width(110))) SwitchTab(1);
+            if (GUILayout.Toggle(windowTab == 0, "This run", GUI.skin.button, GUILayout.Width(110))) SwitchTab(0, sideBySide);
+            if (GUILayout.Toggle(windowTab == 1, "Compare", GUI.skin.button, GUILayout.Width(110))) SwitchTab(1, sideBySide);
             GUILayout.Space(12);
             if (windowTab == 0) showDetails = GUILayout.Toggle(showDetails, " Show details");
+            else
+            {
+                if (GUILayout.Toggle(!sideBySide, "Overview", GUI.skin.button, GUILayout.Width(100))) SwitchTab(1, false);
+                if (GUILayout.Toggle(sideBySide, "Side by side", GUI.skin.button, GUILayout.Width(110))) SwitchTab(1, true);
+            }
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Copy", GUILayout.Width(90))) GUIUtility.systemCopyBuffer = ShownText();
+            if (GUILayout.Button(Time.realtimeSinceStartup < copiedUntil ? "Copied" : "Copy", GUILayout.Width(90)))
+            {
+                GUIUtility.systemCopyBuffer = ShownText();
+                copiedUntil = Time.realtimeSinceStartup + 2;
+            }
             if (GUILayout.Button("Open folder", GUILayout.Width(110)))
             {
                 string folder = Directory.Exists(ProfilesDirectory) ? ProfilesDirectory : ProfilerDirectory;
@@ -565,17 +594,63 @@ namespace SailwindModProfiler
             }
             if (GUILayout.Button("Close", GUILayout.Width(90))) CloseWindow();
             GUILayout.EndHorizontal();
+            if (windowTab == 1 && sideBySide) DrawRunPicker();
             GUILayout.Space(6);
-            scroll = GUILayout.BeginScrollView(scroll);
-            foreach (string block in ShownBlocks()) GUILayout.Label(block, textStyle);
-            GUILayout.EndScrollView();
+            DrawText();
             GUI.DragWindow(new Rect(0, 0, 10000, 24));
         }
 
-        private void SwitchTab(int tab)
+        // A toggle for each recent run; up to four are shown side by side.
+        private void DrawRunPicker()
         {
-            if (windowTab == tab) return;
+            if (runs == null || runs.Count == 0) return;
+            GUILayout.Space(6);
+            GUILayout.Label("Choose up to " + RunHistory.MostSideBySide + " runs:");
+            const int PerRow = 6;
+            bool changed = false;
+            for (int start = 0; start < runs.Count; start += PerRow)
+            {
+                GUILayout.BeginHorizontal();
+                foreach (RunSummary run in runs.Skip(start).Take(PerRow))
+                {
+                    bool chosen = chosenRuns.Contains(run.Name);
+                    bool wanted = GUILayout.Toggle(chosen, run.Label + " " + run.Detail, GUI.skin.button, GUILayout.Width(150));
+                    if (wanted == chosen || (wanted && chosenRuns.Count >= RunHistory.MostSideBySide)) continue;
+                    if (wanted) chosenRuns.Add(run.Name);
+                    else chosenRuns.Remove(run.Name);
+                    changed = true;
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+            }
+            if (changed) RefreshResults();
+        }
+
+        // Only the lines in view are drawn, one label each, so long reports stay cheap and never overlap.
+        private void DrawText()
+        {
+            if (lineHeight <= 0)
+            {
+                lineHeight = Mathf.Ceil(textStyle.CalcHeight(new GUIContent("Ag"), 1000f));
+                charWidth = textStyle.CalcSize(new GUIContent(new string('W', 100))).x / 100f;
+            }
+            const float ScrollbarWidth = 20;
+            float width = windowRect.width - 24 - ScrollbarWidth;
+            string[] lines = FittedLines(Mathf.Max(10, Mathf.FloorToInt((width - 8) / Mathf.Max(1, charWidth))));
+            scroll = GUILayout.BeginScrollView(scroll, false, true, GUIStyle.none, GUI.skin.verticalScrollbar);
+            Rect area = GUILayoutUtility.GetRect(width, lines.Length * lineHeight + 4);
+            int first = Mathf.Max(0, Mathf.FloorToInt(scroll.y / lineHeight));
+            int last = Mathf.Min(lines.Length, first + Mathf.CeilToInt(windowRect.height / lineHeight) + 1);
+            for (int i = first; i < last; i++)
+                GUI.Label(new Rect(area.x + 4, area.y + i * lineHeight, width - 4, lineHeight), lines[i], textStyle);
+            GUILayout.EndScrollView();
+        }
+
+        private void SwitchTab(int tab, bool side)
+        {
+            if (windowTab == tab && sideBySide == side) return;
             windowTab = tab;
+            sideBySide = side;
             scroll = Vector2.zero;
         }
 

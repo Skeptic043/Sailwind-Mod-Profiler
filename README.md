@@ -16,9 +16,9 @@ Install Sailwind Mod Profiler through [Sailwind Mod Synchronizer](https://github
 
 ## How it works
 
-The profiler does nothing until you press `F10`. It then installs its timing hooks, which slows the game down for a moment, and starts recording once they are in place. A line in the top-left corner always shows what it is doing. Play the way you normally do, ideally where your game feels slow, until it stops by itself after two minutes or you press `F10` again. Press `F10` while it prepares to cancel.
+The profiler does nothing until you press `F3`. It then installs its timing hooks, which slows the game down for a moment, and starts recording once they are in place. A line in the top-left corner always shows what it is doing. Play the way you normally do, ideally where your game feels slow, until it stops by itself after two minutes or you press `F3` again. Press `F3` while it prepares to cancel.
 
-The results window opens when the capture finishes, and `F11` shows or hides it again. `This run` shows the average frame time split into the game phase (scripts, physics and animation) and rendering, every mod that recorded more than 0.1 ms per frame with its share of the frame, and the stutters: when each happened, how long it took, which mod's code was most of it, if any, and whether a garbage collection ran in it. `Show details` adds the full tables of mods and methods for mod authors. `Compare` lists your recent runs side by side with the mods that were added, removed or updated between them. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
+The results window opens when the capture finishes, and `Insert` shows or hides it again. `This run` shows the average frame time split into the game phase (scripts, physics and animation) and rendering, every mod that recorded more than 0.1 ms per frame with its share of the frame, and the stutters: when each happened, how long it took, which mod's code was most of it, if any, and whether a garbage collection ran in it. `Show details` adds the full tables of mods and methods for mod authors. `Compare` has two views: `Overview` lists your recent runs with the mods that were added, removed or updated between them, and `Side by side` puts up to four runs you choose next to each other, figure by figure and mod by mod. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
 
 The figures only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's own simulation and rendering instead, and so does work a mod does inside the game's own methods. To see a mod's whole cost, set `Detail` to `Frames`, record a run with the mod and a run without it in the same place, and compare the two.
 
@@ -28,8 +28,8 @@ Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after t
 
 | Setting | Default | Options |
 | --- | --- | --- |
-| `ToggleKey` | `F10` | Starts or stops a capture. |
-| `ResultsKey` | `F11` | Shows or hides the results window. |
+| `ToggleKey` | `F3` | Starts or stops a capture. |
+| `ResultsKey` | `Insert` | Shows or hides the results window. |
 | `CaptureSeconds` | `120` | Stops a capture after this many seconds. `0` stops only with `ToggleKey`. |
 | `Detail` | `Boundary` | `Boundary` times every place the game calls into a mod. `Deep` times every method in the selected mods, to find the exact expensive call, and takes longer to prepare. `Frames` records frame times only, with no hooks, for comparing runs with and without a mod. |
 | `Mods` | empty | Comma-separated mod names or GUIDs to profile. Empty profiles every mod. |
@@ -38,7 +38,7 @@ Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after t
 | `ReportThresholdMs` | `0.1` | Mods with more recorded time than this, in milliseconds per frame, are listed by name. |
 | `ShowResultsWindow` | `true` | Opens the results window when a capture finishes. |
 | `WriteReportFile` | `true` | Saves each report as a text file in `BepInEx/SailwindModProfiler/Profiles`. |
-| `CompareRuns` | `5` | How many recent runs `Compare` shows. |
+| `CompareRuns` | `5` | How many recent runs the `Overview` in `Compare` shows. |
 
 ## Compatibility
 

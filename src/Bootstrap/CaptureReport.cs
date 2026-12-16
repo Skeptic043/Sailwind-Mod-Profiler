@@ -192,65 +192,91 @@ namespace SailwindModProfiler.Runtime
                     string range = Math.Abs(high - low) < 0.05 ? high.ToString("0.0", CultureInfo.InvariantCulture)
                         : low.ToString("0.0", CultureInfo.InvariantCulture) + "-" +
                             high.ToString("0.0", CultureInfo.InvariantCulture);
-                    string detail = list.Count == 1
-                        ? range + " ms of mod code, " + When(list, frequency)
-                        : range + " ms of mod code each, " + When(list, frequency);
-                    rows.Add(new[] { Name(main, options, group.Key), Plural(list.Count, "stutter") + ", " + detail });
+                    rows.Add(new[] { Name(main, options, group.Key), list.Count.ToString(CultureInfo.InvariantCulture),
+                        range, When(list, frequency) });
                 }
             SlowFrame[] rest = frames.Stutters.Where(frame => !claimed.Contains(frame)).ToArray();
             int collected = rest.Count(frame => frame.Collections > 0);
             int plain = rest.Length - collected;
             bool hooked = stutterMods != null;
             if (collected > 0)
-                rows.Add(new[] { "Garbage collection", Plural(collected, "stutter") +
-                    (hooked ? ", no mod was most of the extra time in " + (collected == 1 ? "it" : "them") : "") });
+                rows.Add(new[] { "Garbage collection", collected.ToString(CultureInfo.InvariantCulture), "-", "" });
             if (plain > 0)
-                rows.Add(new[] { hooked ? "Game or rendering" : "No garbage collection", Plural(plain, "stutter") +
-                    (hooked ? ", no garbage collection and no mod was most of the extra time" :
-                        " (game, rendering or mod code; Frames detail records no mod times)") });
-            int labelWidth = rows.Count == 0 ? 0 : Math.Min(30, rows.Max(row => row[0].Length));
-            foreach (string[] row in rows)
-                text.Append(Wrap(row[1], "  " + row[0].PadRight(labelWidth) + "  ")).AppendLine();
-            text.AppendLine();
+                rows.Add(new[] { hooked ? "Game or rendering" : "No garbage collection",
+                    plain.ToString(CultureInfo.InvariantCulture), "-", "" });
+            if (rows.Count != 0)
+            {
+                int labelWidth = Math.Max(5, rows.Max(row => row[0].Length));
+                string CauseRow(string[] row) => hooked
+                    ? string.Format(CultureInfo.InvariantCulture, "  {0}  {1,8}  {2,11}  {3}",
+                        row[0].PadRight(labelWidth), row[1], row[2], row[3]).TrimEnd()
+                    : string.Format(CultureInfo.InvariantCulture, "  {0}  {1,8}", row[0].PadRight(labelWidth), row[1]);
+                Header(text, CauseRow(new[] { "Cause", "Stutters", "Mod code ms", "When" }));
+                foreach (string[] row in rows) text.AppendLine(CauseRow(row));
+                text.AppendLine();
+                text.Append(Wrap(hooked
+                    ? "A mod is named when its code was more than half of the extra time in a stutter."
+                    : "Frames detail records no mod times, so these stutters can come from the game, rendering or mod code.",
+                    "")).AppendLine();
+                text.AppendLine();
+            }
 
-            SlowFrame[] shown = frames.Stutters.Length <= ListedStutters ? frames.Stutters :
-                frames.Stutters.OrderByDescending(frame => frame.Ticks).Take(ListedStutters)
-                    .OrderBy(frame => frame.StartTicks).ToArray();
+            SlowFrame[] shown = Shown(frames);
             if (shown.Length < frames.Stutters.Length)
                 Line("The {0} longest of {1} recorded stutters, in order:", shown.Length, frames.Stutters.Length);
+            string StutterRow(string at, string frame, string game, string render, string gc, string mods) =>
+                ("  " + at.PadRight(6) + frame.PadLeft(8) + "  " + game.PadLeft(7) + "  " + render.PadLeft(9) + "  " +
+                    gc.PadRight(3) + (hooked ? "  " + mods : "")).TrimEnd();
+            if (shown.Length != 0)
+                Header(text, StutterRow("At", "Frame ms", "Game ms", "Render ms", "GC", "Mod code ms"));
             foreach (SlowFrame frame in shown)
             {
-                string first = string.Format(CultureInfo.InvariantCulture, "  At {0}  {1:0.0} ms",
-                    Clock(frame.StartTicks, frequency), Ms(frame.Ticks));
-                if (frame.GamePhaseTicks > 0)
-                    first += string.Format(CultureInfo.InvariantCulture, "  game phase {0:0.0} ms, render {1:0.0} ms",
-                        Ms(frame.GamePhaseTicks), Ms(Math.Max(0, frame.Ticks - frame.GamePhaseTicks)));
-                text.AppendLine(first);
-                var parts = new List<string>();
-                for (int i = 0; i < frame.Plugins.Length && parts.Count < 2; i++)
-                {
-                    if (Ms(frame.PluginTicks[i]) < 0.05) break;
-                    string method = TopMethod(main, frame, frame.Plugins[i]);
-                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1:0.0} ms{2}",
-                        main.PluginNames[frame.Plugins[i]], Ms(frame.PluginTicks[i]),
-                        method == null ? "" : " (" + method + ")"));
-                }
-                if (parts.Count == 0)
-                    parts.Add(!hooked ? "no mod times recorded" : frame.OwnedTicks > 0
-                        ? string.Format(CultureInfo.InvariantCulture, "mod code {0:0.00} ms", Ms(frame.OwnedTicks))
-                        : "no mod code recorded");
-                else if (frame.Plugins.Length > 1 && Ms(frame.OwnedTicks) >= 0.05)
-                    parts.Insert(0, string.Format(CultureInfo.InvariantCulture, "mod code {0:0.0} ms:", Ms(frame.OwnedTicks)));
-                parts.Add(frame.Collections > 0 ? "garbage collection" : "no garbage collection");
-                string second = string.Join(", ", parts.ToArray()).Replace(":,", ":");
-                text.Append(Wrap(second, new string(' ', 11))).AppendLine();
+                bool phased = frame.GamePhaseTicks > 0;
+                text.AppendLine(StutterRow(Clock(frame.StartTicks, frequency), Fixed(Ms(frame.Ticks)),
+                    phased ? Fixed(Ms(frame.GamePhaseTicks)) : "-",
+                    phased ? Fixed(Ms(Math.Max(0, frame.Ticks - frame.GamePhaseTicks))) : "-",
+                    frame.Collections > 0 ? "yes" : "no", StutterMods(main, frame, frequency, false)));
             }
+        }
+
+        // The longest stutters, in the order they happened.
+        private static SlowFrame[] Shown(FrameStats frames) =>
+            frames.Stutters.Length <= ListedStutters ? frames.Stutters :
+                frames.Stutters.OrderByDescending(frame => frame.Ticks).Take(ListedStutters)
+                    .OrderBy(frame => frame.StartTicks).ToArray();
+
+        // The two mods with the most code in a stutter, optionally with their heaviest method.
+        private static string StutterMods(CaptureSnapshot main, SlowFrame frame, long frequency, bool methods)
+        {
+            var parts = new List<string>();
+            long named = 0;
+            for (int i = 0; i < frame.Plugins.Length && parts.Count < 2; i++)
+            {
+                double ms = frame.PluginTicks[i] * 1000.0 / frequency;
+                if (ms < 0.05) break;
+                named += frame.PluginTicks[i];
+                string method = methods ? TopMethod(main, frame, frame.Plugins[i]) : null;
+                parts.Add(main.PluginNames[frame.Plugins[i]] + " " + Fixed(ms) + (method == null ? "" : " (" + method + ")"));
+            }
+            // The rest of the mod code in the frame, so the row still adds up when more mods ran.
+            double others = (frame.OwnedTicks - named) * 1000.0 / frequency;
+            if (others >= 0.05) parts.Add((parts.Count == 0 ? "mods " : "other mods ") + Fixed(others));
+            return parts.Count == 0 ? "-" : string.Join(", ", parts.ToArray());
+        }
+
+        private static string Fixed(double ms) => ms.ToString("0.0", CultureInfo.InvariantCulture);
+
+        // A table header with a line under it.
+        internal static void Header(StringBuilder text, string header)
+        {
+            text.AppendLine(header);
+            text.AppendLine("  " + new string('\u2500', Math.Max(0, header.Length - 2)));
         }
 
         // When a mod's stutters happened: a steady interval when there is one, otherwise the times.
         private static string When(List<SlowFrame> list, long frequency)
         {
-            if (list.Count == 1) return "at " + Clock(list[0].StartTicks, frequency);
+            if (list.Count == 1) return Clock(list[0].StartTicks, frequency);
             string first = Clock(list[0].StartTicks, frequency);
             string last = Clock(list[list.Count - 1].StartTicks, frequency);
             if (list.Count >= 3)
@@ -266,7 +292,7 @@ namespace SailwindModProfiler.Runtime
             }
             const int Shown = 5;
             string listed = string.Join(", ", list.Take(Shown).Select(frame => Clock(frame.StartTicks, frequency)).ToArray());
-            return "at " + listed + (list.Count > Shown ? " and " + (list.Count - Shown) + " more until " + last : "");
+            return listed + (list.Count > Shown ? " and " + (list.Count - Shown) + " more until " + last : "");
         }
 
         private static string TopMethod(CaptureSnapshot main, SlowFrame frame, int plugin)
@@ -387,6 +413,17 @@ namespace SailwindModProfiler.Runtime
                 foreach (int method in workers) MethodLine(background, method);
             }
 
+            SlowFrame[] stutters = Shown(frames);
+            if (stutters.Length != 0)
+            {
+                text.AppendLine();
+                text.AppendLine("STUTTERS WITH THE HEAVIEST METHOD OF EACH MOD");
+                Header(text, "  " + "At".PadRight(6) + "Frame ms".PadLeft(8) + "  Mod code ms (method)");
+                foreach (SlowFrame frame in stutters)
+                    text.AppendLine("  " + Clock(frame.StartTicks, frequency).PadRight(6) + Fixed(Ms(frame.Ticks)).PadLeft(8) +
+                        "  " + StutterMods(main, frame, frequency, true));
+            }
+
             SamplingSection(main, "MAIN THREAD");
             SamplingSection(background, "BACKGROUND THREADS");
             return text.ToString();
@@ -436,6 +473,29 @@ namespace SailwindModProfiler.Runtime
         internal static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
         private static double Share(double part, double whole) => whole > 0 ? part * 100.0 / whole : 0;
+
+        // Breaks every line longer than the given width at spaces, continuing under the line's own indent, so the
+        // window never needs to scroll sideways.
+        internal static string[] Fit(string value, int columns)
+        {
+            var lines = new List<string>();
+            columns = Math.Max(10, columns);
+            foreach (string raw in value.Replace("\r\n", "\n").Split('\n'))
+            {
+                string line = raw.TrimEnd();
+                int lead = line.Length - line.TrimStart(' ').Length;
+                string indent = new string(' ', lead < columns / 2 ? lead : 0);
+                while (line.Length > columns)
+                {
+                    int cut = line.LastIndexOf(' ', columns);
+                    if (cut <= indent.Length) cut = columns;
+                    lines.Add(line.Substring(0, cut).TrimEnd());
+                    line = indent + line.Substring(cut).TrimStart(' ');
+                }
+                lines.Add(line);
+            }
+            return lines.ToArray();
+        }
 
         // Wraps at the report width; lines after the first are indented to line up under the text.
         internal static string Wrap(string value, string lead) => Wrap(value, lead, new string(' ', lead.Length));

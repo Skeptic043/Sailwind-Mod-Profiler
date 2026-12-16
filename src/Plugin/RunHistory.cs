@@ -29,6 +29,11 @@ namespace SailwindModProfiler
         internal double Seconds;
         internal long Frames;
         internal double FrameMs;
+        // Zero in summaries saved before these were recorded.
+        internal double MedianMs;
+        internal double P95Ms;
+        internal double P99Ms;
+        internal double WorstMs;
         // Zero when the game phase was not recorded.
         internal double GamePhaseMs;
         // Null for runs without timing hooks.
@@ -55,6 +60,10 @@ namespace SailwindModProfiler
             Put("seconds", Number(Seconds));
             Put("frames", Frames.ToString(CultureInfo.InvariantCulture));
             Put("frame_ms", Number(FrameMs));
+            Put("median_ms", Number(MedianMs));
+            Put("p95_ms", Number(P95Ms));
+            Put("p99_ms", Number(P99Ms));
+            Put("worst_ms", Number(WorstMs));
             Put("game_phase_ms", Number(GamePhaseMs));
             Put("mod_ms", ModMs.HasValue ? Number(ModMs.Value) : "");
             Put("hook_ms", Number(HookMs));
@@ -94,6 +103,10 @@ namespace SailwindModProfiler
                     case "seconds": run.Seconds = Real(value); break;
                     case "frames": long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Frames); break;
                     case "frame_ms": run.FrameMs = Real(value); break;
+                    case "median_ms": run.MedianMs = Real(value); break;
+                    case "p95_ms": run.P95Ms = Real(value); break;
+                    case "p99_ms": run.P99Ms = Real(value); break;
+                    case "worst_ms": run.WorstMs = Real(value); break;
                     case "game_phase_ms": run.GamePhaseMs = Real(value); break;
                     case "mod_ms": run.ModMs = value.Length == 0 ? (double?)null : Real(value); break;
                     case "hook_ms": run.HookMs = Real(value); break;
@@ -159,9 +172,12 @@ namespace SailwindModProfiler
                 text.AppendFormat(CultureInfo.InvariantCulture, format, values).AppendLine();
             if (runs.Count == 0) return "No earlier runs to compare yet. Each capture adds one." + Environment.NewLine;
 
+            text.AppendLine(Advice);
+            text.AppendLine();
             Line("Last {0}, newest first", runs.Count == 1 ? "run" : runs.Count + " runs");
-            Line("  {0,-13} {1,-9} {2,10} {3,11} {4,9} {5,9} {6,5} {7,5}",
-                "When", "Detail", "Avg frame", "Game phase", "Mod code", "Stutters", "GC", "Mods");
+            Runtime.CaptureReport.Header(text, string.Format(CultureInfo.InvariantCulture,
+                "  {0,-13} {1,-9} {2,10} {3,11} {4,9} {5,9} {6,5} {7,5}",
+                "When", "Detail", "Avg frame", "Game phase", "Mod code", "Stutters", "GC", "Mods"));
             foreach (RunSummary run in runs)
                 Line("  {0,-13} {1,-9} {2,10} {3,11} {4,9} {5,9} {6,5} {7,5}", run.Label, run.Detail,
                     Ms(run.FrameMs, 1), run.GamePhaseMs > 0 ? Ms(run.GamePhaseMs, 1) : "-",
@@ -197,10 +213,80 @@ namespace SailwindModProfiler
                 text.AppendLine(Runtime.CaptureReport.Wrap(string.Join(" ", sentences.ToArray()),
                     "  " + older.Label + " to " + newer.Label + ": ", "    "));
             }
+            return text.ToString();
+        }
+
+        internal const string Advice =
+            "For the most accurate results, compare profiler runs taken in the same place doing the same activities";
+        internal const int MostSideBySide = 4;
+
+        // The selected runs in columns, oldest first, with the mods that differ between them.
+        internal static string SideBySide(IList<RunSummary> selected, double thresholdMs)
+        {
+            var text = new StringBuilder();
+            RunSummary[] runs = selected.OrderBy(run => run.Time).ToArray();
+            if (runs.Length == 0) return "Choose runs above to show them side by side." + Environment.NewLine;
+            string Row(string label, Func<RunSummary, string> cell, int width = 20) =>
+                ("  " + label.PadRight(width) + string.Concat(runs.Select(run => cell(run).PadRight(14)).ToArray())).TrimEnd();
+            string Figure(double value, int decimals) => value > 0
+                ? value.ToString(decimals == 1 ? "0.0" : "0.00", CultureInfo.InvariantCulture) : "-";
+
+            text.AppendLine(Advice);
             text.AppendLine();
-            text.AppendLine(Runtime.CaptureReport.Wrap("Repeat runs of the same scene differ a little from one another, " +
-                "so compare runs taken in the same place doing the same thing. Two Frames runs where only one mod " +
-                "differs show that mod's whole cost.", ""));
+            Runtime.CaptureReport.Header(text, Row("", run => run.Label));
+            text.AppendLine(Row("Detail", run => run.Detail));
+            text.AppendLine(Row("Average frame ms", run => Figure(run.FrameMs, 1)));
+            text.AppendLine(Row("Median frame ms", run => Figure(run.MedianMs, 1)));
+            text.AppendLine(Row("95th percentile ms", run => Figure(run.P95Ms, 1)));
+            text.AppendLine(Row("99th percentile ms", run => Figure(run.P99Ms, 1)));
+            text.AppendLine(Row("Worst frame ms", run => Figure(run.WorstMs, 1)));
+            text.AppendLine(Row("Game phase ms", run => Figure(run.GamePhaseMs, 1)));
+            text.AppendLine(Row("Rendering ms", run => run.GamePhaseMs > 0 ? Figure(run.FrameMs - run.GamePhaseMs, 1) : "-"));
+            text.AppendLine(Row("Mod code ms", run => run.ModMs.HasValue ? Figure(run.ModMs.Value, 2) : "-"));
+            text.AppendLine(Row("Profiler hooks ms", run => Figure(run.HookMs, 2)));
+            text.AppendLine(Row("Stutters", run => run.Stutters.ToString(CultureInfo.InvariantCulture)));
+            text.AppendLine(Row("Stutter over ms", run => Figure(run.StutterThresholdMs, 1)));
+            text.AppendLine(Row("Garbage collections", run => run.Collections.ToString(CultureInfo.InvariantCulture)));
+            text.AppendLine(Row("Seconds", run => run.Seconds.ToString("0", CultureInfo.InvariantCulture)));
+            text.AppendLine(Row("Mods loaded", run => run.Mods.Count.ToString(CultureInfo.InvariantCulture)));
+            text.AppendLine(Row("Resolution", run => run.Resolution));
+            text.AppendLine(Row("Graphics quality", run => run.Quality));
+            text.AppendLine(Row("Game version", run => run.GameVersion));
+
+            // Mods over the threshold in any run, and mods some runs did not load.
+            Dictionary<string, RunMod>[] indexes = runs.Select(Index).ToArray();
+            var shown = new List<string>();
+            foreach (Dictionary<string, RunMod> index in indexes)
+                foreach (RunMod mod in index.Values)
+                    if (!shown.Contains(mod.Guid, StringComparer.OrdinalIgnoreCase) &&
+                        (indexes.Any(other => !other.ContainsKey(mod.Guid)) ||
+                            indexes.Any(other => other.TryGetValue(mod.Guid, out RunMod same) &&
+                                same.MsPerFrame.HasValue && same.MsPerFrame.Value > thresholdMs)))
+                        shown.Add(mod.Guid);
+            text.AppendLine();
+            if (shown.Count == 0)
+            {
+                text.AppendLine(Runtime.CaptureReport.Wrap("No mod was over " + Runtime.CaptureReport.Number(thresholdMs) +
+                    " ms per frame or missing from one of these runs.", ""));
+                return text.ToString();
+            }
+            text.AppendLine("Mod code in ms per frame, for mods over " + Runtime.CaptureReport.Number(thresholdMs) +
+                " ms or missing from a run");
+            string NameOf(string guid) => indexes.Select(index => index.TryGetValue(guid, out RunMod mod) ? mod.Name : null)
+                .First(found => found != null);
+            int nameWidth = Math.Max(20, shown.Max(guid => NameOf(guid).Length) + 2);
+            Runtime.CaptureReport.Header(text, Row("Mod", run => run.Label, nameWidth));
+            foreach (string guid in shown.OrderBy(guid => indexes.Select(index =>
+                index.TryGetValue(guid, out RunMod mod) ? mod.MsPerFrame ?? 0 : 0).Max() * -1))
+            {
+                text.AppendLine(Row(NameOf(guid), run =>
+                {
+                    RunMod mod = Index(run).TryGetValue(guid, out RunMod found) ? found : null;
+                    return mod == null ? "not loaded" : mod.MsPerFrame.HasValue
+                        ? mod.MsPerFrame.Value.ToString("0.00", CultureInfo.InvariantCulture) : "-";
+                }, nameWidth));
+            }
+            text.AppendLine("A dash means the run did not time mods.");
             return text.ToString();
         }
 

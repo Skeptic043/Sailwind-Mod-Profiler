@@ -10,7 +10,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $artifacts = Join-Path $root 'artifacts'
 $stage = Join-Path $artifacts 'package-root'
-$zip = Join-Path $artifacts 'SailwindModProfiler-0.1.11.zip'
+$zip = Join-Path $artifacts 'SailwindModProfiler-0.2.0.zip'
 if (-not ([System.IO.Path]::GetFullPath($stage).StartsWith($root + [System.IO.Path]::DirectorySeparatorChar,
     [System.StringComparison]::OrdinalIgnoreCase))) {
     throw "Refusing to clean staging outside the project: $stage"

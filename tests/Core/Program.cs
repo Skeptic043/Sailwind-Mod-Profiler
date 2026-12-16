@@ -17,6 +17,8 @@ internal static class Program
         CheckHookCost();
         CheckGamePhase();
         CheckNestingAndHookShare();
+        CheckStutters();
+        CheckRunHistory();
         var profiler = new ProfilerAccumulator(methodCapacity: 8, pluginCapacity: 4, frequency: 1_000_000);
         int plugin = profiler.RegisterPlugin("personal", "Personal");
         int outer = profiler.RegisterMethod(plugin, "Personal.Plugin.Update");
@@ -43,9 +45,6 @@ internal static class Program
         Check(stats.Frames == 1 && stats.TotalTicks == 1000 && stats.Collections == 1 && stats.OwnedTicks == 60 &&
             stats.PluginTicks[plugin] == 60 && stats.PluginWorstTicks[plugin] == 60 && stats.PluginFrames[plugin] == 1,
             "a finished frame records its length and each plugin's share of it");
-        Check(stats.Slowest.Length == 1 && stats.Slowest[0].Frame == 7 && stats.Slowest[0].Plugins[0] == plugin &&
-            stats.Slowest[0].Methods[0] == outer && stats.Slowest[0].MethodTicks[0] == 60,
-            "a slow frame names the plugin and heaviest method inside it");
         string hotspots = CaptureJson.Hotspots(session, profiler.SnapshotBackground(), 1_000_000);
         Check(hotspots.Contains("\"type\":\"hotspots\"") &&
             hotspots.Contains("Personal.Plugin.Update") && hotspots.Contains("\"average_us\":60"),
@@ -53,9 +52,6 @@ internal static class Program
         Check(hotspots.IndexOf("Personal.Plugin.Update", StringComparison.Ordinal) <
             hotspots.IndexOf("Personal.Helper.Tick", StringComparison.Ordinal),
             "hotspot report ranks methods by inclusive time");
-        string slow = CaptureJson.SlowFrames(session, stats, 1_000_000);
-        Check(slow.Contains("\"frame\":7,\"frame_ms\":1,\"owned_ms\":0.06,\"gc0\":1") &&
-            slow.Contains("{\"name\":\"Personal\",\"ms\":0.06}"), "slow-frame record lists the frame and its plugins");
 
         int worker = profiler.RegisterMethod(plugin, "Personal.Decoder.Run");
         profiler.Exit(profiler.Enter(worker, 200, mainThread: false), 900_200);
@@ -98,8 +94,7 @@ internal static class Program
             summary.Contains("\"invocations\":100001,\"sampled_invocations\":50000,\"timed_samples\":") &&
             summary.Contains("\"estimated_ms\":"),
             "the JSON report keeps the method and its total invocations, samples and estimate");
-        string sampledText = CaptureReport.Text(profiler.SnapshotSession(), profiler.SnapshotBackground(),
-            profiler.SnapshotFrames(), 1_000_000);
+        string sampledText = CaptureReport.Text(Result(profiler), new ReportOptions());
         Check(sampledText.Contains("SAMPLED METHODS (BACKGROUND THREADS)") &&
             sampledText.Contains("Personal.Filter.Sample: 100001 calls") &&
             sampledText.Contains("skipped calls are estimated"), "the text report keeps sampled coverage visible");
@@ -110,10 +105,12 @@ internal static class Program
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
             Check(CaptureJson.Summary(session, profiler.SnapshotBackground(), stats, 1_000_000)
                 .Contains("\"owned_ms\":0.06"), "JSON numbers are culture invariant");
-            string report = CaptureReport.Text(session, profiler.SnapshotBackground(), stats, 1_000_000,
-                new[] { "Asset Loader: no timed calls" });
+            CaptureResult result = Result(profiler, new[] { "Asset Loader: no timed calls" });
+            result.Main = session;
+            result.Frames = stats;
+            string report = CaptureReport.Text(result, new ReportOptions { ThresholdMs = 0.05 });
             Check(report.Contains("0.060") && report.Contains("Personal: Personal.Plugin.Update") &&
-                report.Contains("frame 7: 1.00 ms"), "text report ranks mods, methods and slow frames");
+                report.Contains("Average frame: 1.0 ms (1000 fps)"), "text report ranks mods and methods");
             Check(report.Contains("Asset Loader: no timed calls"),
                 "a registered asset loader with no calls is visible and has no numeric gameplay cost");
         }
@@ -143,16 +140,6 @@ internal static class Program
             profiler.SnapshotSession().Plugins[plugin].Ticks == 510,
             "work before the first frame counts in totals but not in per-frame figures");
 
-        long clock = 1600;
-        for (int i = 1; i <= 25; i++)
-        {
-            clock += i * 1000;
-            profiler.EndFrame(clock, 2 + i, 0);
-        }
-        stats = profiler.SnapshotFrames();
-        Check(stats.Slowest.Length == 20 && stats.Slowest[0].Ticks == 25000 && stats.Slowest[19].Ticks == 6000 &&
-            stats.MaximumTicks == 25000 && stats.Percentile(1) == 25000,
-            "only the slowest frames are kept, slowest first");
 
         profiler.SetCapturing(false);
         long before = profiler.SnapshotSession().OwnedTicks;
@@ -219,7 +206,7 @@ internal static class Program
         double owned = frames.NetOwnedTicks();
         Check(owned > 60_000 && owned < 80_000, "the measured mod total includes the sampled calls once");
 
-        string report = CaptureReport.Text(capture, profiler.SnapshotBackground(), frames, 1_000_000);
+        string report = CaptureReport.Details(Result(profiler));
         int hotRow = report.IndexOf("Hot Mod (includes sampled calls)", StringComparison.Ordinal);
         Check(hotRow >= 0 && hotRow < report.IndexOf("Busy Mod", StringComparison.Ordinal),
             "a mod with cheap calls in large numbers outranks a mod with fewer, slower timed calls");
@@ -247,9 +234,10 @@ internal static class Program
             frames.NetOwnedTicks() == 1_500, "the hook's own share is removed from method, mod and total");
         Check(new MetricSnapshot(1_000, 100, 1, 1_000, 0, 0, 0, 0, 5_000).NetTicks == 0,
             "removing the hooks' share never makes time negative");
+        CaptureResult result = Result(profiler);
         profiler.ResetSession();
         Check(profiler.SnapshotSession().Cost.Inner == 0.5, "the measured hook cost carries over to the next capture");
-        string report = CaptureReport.Text(capture, profiler.SnapshotBackground(), frames, 1_000_000);
+        string report = CaptureReport.Text(result, new ReportOptions());
         Check(report.Contains("Profiler hooks: at least 2000 ns per timed call and 1000 ns per skipped call, about 2.000 ms per frame"),
             "the report states what the hooks themselves cost");
         string summary = CaptureJson.Summary(capture, profiler.SnapshotBackground(), frames, 1_000_000);
@@ -301,24 +289,163 @@ internal static class Program
     {
         var profiler = new ProfilerAccumulator(frequency: 1_000_000);
         profiler.SetCapturing(true);
+        // A game phase before the frame clock opens belongs to no counted frame.
         profiler.RecordGamePhase(9_000);
         profiler.EndFrame(0, 1, 0);
-        // The frame the clock opened in also held preparation and calibration.
-        profiler.RecordGamePhase(90_000);
+        profiler.RecordGamePhase(5_000);
         profiler.EndFrame(10_000, 2, 0);
         profiler.RecordGamePhase(4_000);
         profiler.EndFrame(20_000, 3, 0);
         profiler.RecordGamePhase(6_000);
         profiler.EndFrame(30_000, 4, 0);
         FrameStats frames = profiler.SnapshotFrames();
-        Check(frames.GamePhase.Count == 2 && frames.GamePhase.TotalTicks == 10_000 && frames.GamePhase.MaximumTicks == 6_000,
-            "the game phase is recorded only in frames that started inside the capture");
-        string report = CaptureReport.Text(profiler.SnapshotSession(), profiler.SnapshotBackground(), frames, 1_000_000);
+        Check(frames.GamePhase.Count == 3 && frames.GamePhase.TotalTicks == 15_000 && frames.GamePhase.MaximumTicks == 6_000,
+            "the game phase is recorded for every counted frame and none before the clock opens");
+        string report = CaptureReport.Text(Result(profiler), new ReportOptions());
         Check(report.Contains("not OnGUI or rendering) in ms: average 5.00") &&
             report.Contains("No timing hooks") && !report.Contains("MODS BY"),
             "a capture without hooks reports frame and game-phase times only");
         Check(CaptureJson.Summary(profiler.SnapshotSession(), profiler.SnapshotBackground(), frames, 1_000_000)
-            .Contains("\"game_phase_ms\":{\"frames\":2,\"average\":5,"), "the JSON summary includes the game phase");
+            .Contains("\"game_phase_ms\":{\"frames\":3,\"average\":5,"), "the JSON summary includes the game phase");
+    }
+
+    private static CaptureResult Result(ProfilerAccumulator profiler, string[] untimed = null) => new CaptureResult
+    {
+        Main = profiler.SnapshotSession(),
+        Background = profiler.SnapshotBackground(),
+        Frames = profiler.SnapshotFrames(),
+        Frequency = 1_000_000,
+        UntimedPlugins = untimed ?? new string[0],
+        ProfiledMods = profiler.SnapshotSession().Plugins.Length
+    };
+
+    // Stutters are frames over the multiplier times the whole capture's median, each told apart by what was in it.
+    private static void CheckStutters()
+    {
+        var profiler = new ProfilerAccumulator(frequency: 1_000_000);
+        int vittles = profiler.RegisterPlugin("vittles", "Vittles");
+        profiler.RegisterPlugin("quiet", "Quiet Mod");
+        profiler.RegisterPlugin("other", "Other Mod");
+        int update = profiler.RegisterMethod(vittles, "Vittles.VittlesPlugin.Update()");
+        profiler.SetStutterMultiplier(2);
+        profiler.SetCapturing(true);
+        long clock = 0;
+        profiler.EndFrame(clock, 0, 0);
+        for (int frame = 1; frame <= 1000; frame++)
+        {
+            long length = 10_000;
+            int collections = 0;
+            if (frame == 200 || frame == 500 || frame == 800)
+            {
+                length = 30_000;
+                profiler.Exit(profiler.Enter(update, clock + 1_000, true), clock + 19_000);
+            }
+            else if (frame == 900) { length = 25_000; collections = 1; }
+            else if (frame == 950) length = 25_000;
+            else if (frame == 960) length = 19_000;
+            profiler.RecordGamePhase(4_000);
+            clock += length;
+            profiler.EndFrame(clock, frame, collections);
+        }
+        FrameStats frames = profiler.SnapshotFrames();
+        Check(frames.Stutters.Length == 5 && frames.UnrecordedStutters == 0 && frames.StutterThresholdTicks == 20_500,
+            "every frame over twice the median is a stutter and nothing under it is");
+        Check(frames.Stutters[0].Frame == 200 && frames.Stutters[0].StartTicks == 1_990_000 &&
+            frames.Stutters[0].GamePhaseTicks == 4_000 && frames.Stutters[4].Frame == 950,
+            "stutters keep their order, start time and game phase");
+
+        CaptureResult result = Result(profiler);
+        var options = new ReportOptions
+        {
+            Title = "Test run",
+            LoadedMods = 4,
+            Version = guid => guid == "vittles" ? "1.0.64" : null
+        };
+        string summary = CaptureReport.Summary(result, options);
+        Check(summary.Contains("Stutters: 5 in 10 s, about one every 2 s. A stutter is a frame that took") &&
+            summary.Contains("more than twice the usual 10.3 ms (over 20.5 ms here)."), "the stutter count states its definition");
+        Check(summary.Contains("Vittles 1.0.64  0.054 ms/frame   below threshold, listed for stutters"),
+            "a mod under the threshold is listed when it caused stutters");
+        Check(summary.Contains("3 stutters, 18.0 ms of mod code each, every 3 s") && summary.Contains("from 0:01 to 0:08"),
+            "a mod's stutters show their size and steady interval");
+        Check(summary.Contains("Garbage collection  1 stutter,") && summary.Contains("Game or rendering   1 stutter,"),
+            "stutters without a mod culprit are split by garbage collection");
+        Check(summary.Contains("  At 0:01  30.0 ms  game phase 4.0 ms, render 26.0 ms") &&
+            summary.Contains("Vittles 18.0 ms (VittlesPlugin.Update), no garbage collection"),
+            "each stutter shows when it happened, its split and the mod code inside it");
+        Check(summary.Contains("All other mods (2) were below 0.1 ms per frame in this test."),
+            "the remaining mods are summed up against the threshold");
+        Check(!summary.Contains("DETAILS FOR MOD AUTHORS") && CaptureReport.Text(result, options).Contains("DETAILS FOR MOD AUTHORS"),
+            "the method tables are kept out of the summary");
+
+        Check(frames.Stutters.All(frame => frame.Plugins.Length <= 5 && frame.Methods.Length <= 5),
+            "a stutter keeps only its heaviest mods and methods");
+        FrameStats undetailed = profiler.SnapshotFrames();
+        undetailed.Stutters = new SlowFrame[0];
+        undetailed.UnrecordedStutters = 3;
+        CaptureResult counted = Result(profiler);
+        counted.Frames = undetailed;
+        Check(CaptureReport.Summary(counted, options).Contains("Stutters: 3 in 10 s"),
+            "stutters counted without details still produce a report");
+
+        options.ThresholdMs = 0.05;
+        Check(CaptureReport.Summary(result, options).Contains("(over 0.05 ms per frame)") &&
+            CaptureReport.Summary(result, options).Contains("0.054 ms/frame    0.5% of frame,  1% of game phase"),
+            "a mod over the threshold is shown against the frame and the game phase");
+
+        string json = CaptureJson.SlowFrames(result.Main, frames, 1_000_000);
+        Check(json.Contains("\"type\":\"stutters\",\"median_frame_ms\":10.25,\"multiplier\":2,\"threshold_ms\":20.5") &&
+            json.Contains("{\"frame\":200,\"at_s\":1.99,\"frame_ms\":30,\"game_phase_ms\":4,\"owned_ms\":18,\"gc0\":0"),
+            "the JSON file lists every stutter with its timing");
+    }
+
+    private static void CheckRunHistory()
+    {
+        RunSummary Run(string name, int minute, string detail, double frame, double game, int gc, params RunMod[] mods)
+        {
+            var run = new RunSummary
+            {
+                Name = name, Time = new DateTime(2026, 12, 15, 21, minute, 0), Detail = detail, ProfilerVersion = "0.2.0",
+                GameVersion = "0.27", Resolution = "2560x1440", Quality = "High", Seconds = 120, Frames = 13000,
+                FrameMs = frame, GamePhaseMs = game, ModMs = detail == "Frames" ? (double?)null : 1.1,
+                HookMs = detail == "Frames" ? 0 : 0.21, Collections = gc, Stutters = 4, StutterThresholdMs = 20
+            };
+            run.Mods.AddRange(mods);
+            return run;
+        }
+        RunMod Mod(string guid, string name, string version, double? ms) =>
+            new RunMod { Guid = guid, Name = name, Version = version, MsPerFrame = ms };
+
+        RunSummary older = Run("profile-20261215-211000", 10, "Frames", 8.3, 3.5, 60,
+            Mod("console", "Sailwind\tConsole", "1.1.1", null));
+        RunSummary newer = Run("profile-20261215-211700", 17, "Boundary", 9.6, 4.8, 450,
+            Mod("console", "Sailwind Console", "1.1.2", 0.01), Mod("kemy", "Kemy's Furniture", "1.7.1", 1.06));
+        RunSummary parsed = RunSummary.Parse(older.Serialize());
+        Check(parsed != null && parsed.Mods.Count == 1 && parsed.Mods[0].Name == "Sailwind Console" &&
+            parsed.Mods[0].MsPerFrame == null && parsed.ModMs == null && parsed.FrameMs == 8.3 &&
+            parsed.Time == older.Time, "a run summary reads back what was saved");
+        Check(RunSummary.Parse("not a run") == null, "text that is not a run summary is ignored");
+
+        string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "profiler-runs-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RunHistory.Save(directory, older);
+            RunHistory.Save(directory, newer);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "profile-20261215-211900.run"), "broken");
+            var runs = RunHistory.Load(directory, 5);
+            Check(runs.Count == 2 && runs[0].Name == newer.Name, "recent runs load newest first and unreadable ones are left out");
+            string compare = RunHistory.Compare(runs, 0.1);
+            Check(compare.Contains("15 Dec 21:17  Boundary      9.6 ms      4.8 ms   1.10 ms         4   450     2") &&
+                compare.Contains("15 Dec 21:10  Frames        8.3 ms      3.5 ms         -         4    60     1"),
+                "runs are listed side by side");
+            string flat = string.Join(" ", compare.Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
+            Check(flat.Contains("15 Dec 21:10 to 15 Dec 21:17: Added Kemy's Furniture 1.7.1; updated Sailwind Console 1.1.1 to 1.1.2.") &&
+                flat.Contains("Average frame +1.3 ms, game phase +1.3 ms, stutters 4 to 4, garbage collections 60 to 450.") &&
+                flat.Contains("Detail differs (Frames, Boundary); the 15 Dec 21:17 frame times include about 0.21 ms of profiler hooks."),
+                "the comparison names mod changes, figure changes and what makes runs differ");
+            Check(!compare.Contains("Mod code:"), "mod costs are compared only between runs that both timed mods");
+        }
+        finally { if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, true); }
     }
 
     private static void CheckSailWork()

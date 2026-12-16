@@ -254,6 +254,11 @@ namespace SailwindModProfiler.Runtime
                     .Distinct().OrderBy(row => row).ToArray();
         }
 
+        internal static string[] PluginGuids()
+        {
+            lock (Gate) return Targets.Values.Select(value => value.Guid).Distinct().ToArray();
+        }
+
         internal static IEnumerable<string> PluginNames()
         {
             lock (Gate) return Targets.Values.Select(value => value.Name).Distinct().OrderBy(name => name).ToArray();

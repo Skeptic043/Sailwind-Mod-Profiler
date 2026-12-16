@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 
 namespace SailwindModProfiler.Runtime
@@ -125,11 +126,15 @@ namespace SailwindModProfiler.Runtime
         internal double NetTicks(int method) => Methods[method].NetTicks;
     }
 
-    // One of the slowest frames of a capture, with the measured mod work that ran inside it.
+    // A frame that took much longer than the capture's usual frame, with the measured mod work inside it.
     internal sealed class SlowFrame
     {
         internal int Frame;
+        // When the frame started, counted from the start of the capture's first counted frame.
+        internal long StartTicks;
         internal long Ticks;
+        // The frame's game phase, or zero when it was not recorded.
+        internal long GamePhaseTicks;
         internal long OwnedTicks;
         internal int Collections;
         internal int[] Plugins;
@@ -218,7 +223,13 @@ namespace SailwindModProfiler.Runtime
         internal long[] PluginWorstTicks;
         internal int[] PluginFrames;
         internal long[] PluginInvocations;
-        internal SlowFrame[] Slowest;
+        // Frames longer than StutterThresholdTicks, in the order they happened.
+        internal SlowFrame[] Stutters;
+        internal long MedianTicks;
+        internal long StutterThresholdTicks;
+        internal double StutterMultiplier;
+        // Stutters seen after the record limit was reached; they count in totals but have no details.
+        internal int UnrecordedStutters;
 
         internal long Percentile(double fraction) => FrameTimes.Percentile(fraction);
 
@@ -230,8 +241,13 @@ namespace SailwindModProfiler.Runtime
 
     internal sealed class ProfilerAccumulator
     {
-        private const int SlowFrameCount = 20;
         private const int SlowFrameMethods = 5;
+        private const int SlowFramePlugins = 5;
+        // Stutters are judged against the whole capture's median, which is only known at the end, so frames are
+        // kept while they are well above the median so far. The first frames are all kept while it settles.
+        private const int CandidateLimit = 5000;
+        private const int SettlingFrames = 64;
+        private const double CandidateMargin = 0.75;
 
         private struct Counter
         {
@@ -301,7 +317,6 @@ namespace SailwindModProfiler.Runtime
         private long frameOwnedTotal;
         private long frameOwnedExtraTotal;
         private double frameOwnedOverheadTotal;
-        private bool skipGamePhase;
         private int collections;
         private readonly Durations frameTimes;
         private readonly Durations gamePhase;
@@ -311,8 +326,11 @@ namespace SailwindModProfiler.Runtime
         private readonly long[] pluginFrameInvocations;
         private readonly long[] pluginWorstTicks;
         private readonly int[] pluginFrames;
-        private readonly SlowFrame[] slowest = new SlowFrame[SlowFrameCount];
-        private int slowCount;
+        private readonly List<SlowFrame> candidates = new List<SlowFrame>();
+        private long runningMedian;
+        private double stutterMultiplier = 2;
+        private long clockOpened;
+        private long frameGamePhase;
         private long rateCheckedAt;
         private int methodCount;
         private int pluginCount;
@@ -421,9 +439,13 @@ namespace SailwindModProfiler.Runtime
             Array.Clear(pluginFrameInvocations, 0, pluginCount);
             Array.Clear(pluginWorstTicks, 0, pluginCount);
             Array.Clear(pluginFrames, 0, pluginCount);
-            Array.Clear(slowest, 0, slowest.Length);
-            slowCount = 0;
+            candidates.Clear();
+            runningMedian = 0;
+            frameGamePhase = 0;
         }
+
+        // A frame longer than this many times the capture's median frame counts as a stutter.
+        internal void SetStutterMultiplier(double multiplier) => stutterMultiplier = Math.Max(1, multiplier);
 
         internal ScopeToken Enter(int method, long now, bool mainThread) => Enter(method, mainThread, now);
 
@@ -594,11 +616,13 @@ namespace SailwindModProfiler.Runtime
                     pluginFrames[plugin]++;
                     if (spent > pluginWorstTicks[plugin]) pluginWorstTicks[plugin] = spent;
                 }
-                int slot = SlowSlot(ticks);
-                if (slot >= 0) slowest[slot] = RecordSlow(frame, ticks, collectionsInFrame);
+                if (frameTimes.Count <= SettlingFrames || (frameTimes.Count & 63) == 0)
+                    runningMedian = frameTimes.Percentile(0.5);
+                if (candidates.Count < CandidateLimit && (frameTimes.Count <= SettlingFrames ||
+                    ticks > runningMedian * Math.Max(1.25, stutterMultiplier * CandidateMargin)))
+                    candidates.Add(RecordSlow(frame, ticks, collectionsInFrame));
             }
-            // The frame the clock opens in began before the capture, so its game phase is left out too.
-            else skipGamePhase = true;
+            else clockOpened = now;
             ClearFrame();
             frameStart = now;
             frameOpen = true;
@@ -609,49 +633,21 @@ namespace SailwindModProfiler.Runtime
         internal void RecordGamePhase(long ticks)
         {
             if (!capturing || !frameOpen) return;
-            if (skipGamePhase)
-            {
-                skipGamePhase = false;
-                return;
-            }
-            gamePhase.Add(Math.Max(0, ticks));
-        }
-
-        private int SlowSlot(long ticks)
-        {
-            if (slowCount < slowest.Length) return slowCount++;
-            int fastest = 0;
-            for (int i = 1; i < slowest.Length; i++)
-                if (slowest[i].Ticks < slowest[fastest].Ticks) fastest = i;
-            return ticks > slowest[fastest].Ticks ? fastest : -1;
+            frameGamePhase = Math.Max(0, ticks);
+            gamePhase.Add(frameGamePhase);
         }
 
         private SlowFrame RecordSlow(int frame, long ticks, int collectionsInFrame)
         {
-            var plugins = new int[touchedPluginCount];
-            var pluginTicks = new long[touchedPluginCount];
-            Array.Copy(touchedPlugins, plugins, plugins.Length);
-            for (int i = 0; i < plugins.Length; i++) pluginTicks[i] = framePluginTicks[plugins[i]];
-            Array.Sort(pluginTicks, plugins);
-            Array.Reverse(pluginTicks);
-            Array.Reverse(plugins);
-
-            var methods = new int[touchedMethodCount];
-            var methodTicks = new long[touchedMethodCount];
-            Array.Copy(touchedMethods, methods, methods.Length);
-            for (int i = 0; i < methods.Length; i++) methodTicks[i] = frameMethodTicks[methods[i]];
-            Array.Sort(methodTicks, methods);
-            Array.Reverse(methodTicks);
-            Array.Reverse(methods);
-            if (methods.Length > SlowFrameMethods)
-            {
-                Array.Resize(ref methods, SlowFrameMethods);
-                Array.Resize(ref methodTicks, SlowFrameMethods);
-            }
+            // Only the heaviest few are kept, picked without copying or sorting everything the frame touched.
+            int[] plugins = Heaviest(touchedPlugins, touchedPluginCount, framePluginTicks, SlowFramePlugins, out long[] pluginTicks);
+            int[] methods = Heaviest(touchedMethods, touchedMethodCount, frameMethodTicks, SlowFrameMethods, out long[] methodTicks);
             return new SlowFrame
             {
                 Frame = frame,
+                StartTicks = frameStart - clockOpened,
                 Ticks = ticks,
+                GamePhaseTicks = frameGamePhase,
                 OwnedTicks = frameOwnedTicks,
                 Collections = collectionsInFrame,
                 Plugins = plugins,
@@ -659,6 +655,30 @@ namespace SailwindModProfiler.Runtime
                 Methods = methods,
                 MethodTicks = methodTicks
             };
+        }
+
+        private static int[] Heaviest(int[] ids, int count, long[] ticksById, int limit, out long[] ticks)
+        {
+            int kept = Math.Min(limit, count);
+            var top = new int[kept];
+            ticks = new long[kept];
+            int filled = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int id = ids[i];
+                long value = ticksById[id];
+                if (filled == kept && (kept == 0 || value <= ticks[kept - 1])) continue;
+                int at = filled < kept ? filled++ : kept - 1;
+                while (at > 0 && ticks[at - 1] < value)
+                {
+                    ticks[at] = ticks[at - 1];
+                    top[at] = top[at - 1];
+                    at--;
+                }
+                ticks[at] = value;
+                top[at] = id;
+            }
+            return top;
         }
 
         private void ClearFrame()
@@ -679,6 +699,7 @@ namespace SailwindModProfiler.Runtime
             }
             touchedMethodCount = 0;
             touchedPluginCount = 0;
+            frameGamePhase = 0;
             frameOwnedTicks = 0;
             frameOwnedExtraTicks = 0;
             frameOwnedOverhead = 0;
@@ -738,16 +759,23 @@ namespace SailwindModProfiler.Runtime
                 PluginWorstTicks = new long[pluginCount],
                 PluginFrames = new int[pluginCount],
                 PluginInvocations = new long[pluginCount],
-                Slowest = new SlowFrame[slowCount]
+                MedianTicks = frameTimes.Percentile(0.5),
+                StutterMultiplier = stutterMultiplier
             };
+            stats.StutterThresholdTicks = (long)(stats.MedianTicks * stutterMultiplier);
+            stats.Stutters = candidates.Where(frame => frame.Ticks > stats.StutterThresholdTicks).ToArray();
+            // The total comes from every frame's length, so it is exact to a histogram bucket even where details
+            // were not kept.
+            int total = 0;
+            for (int i = 0; i < frameTimes.Histogram.Length; i++)
+                if (i * frameTimes.BucketTicks >= stats.StutterThresholdTicks) total += frameTimes.Histogram[i];
+            stats.UnrecordedStutters = Math.Max(0, total - stats.Stutters.Length);
             Array.Copy(pluginFrameTicks, stats.PluginTicks, pluginCount);
             Array.Copy(pluginFrameExtraTicks, stats.PluginExtraTicks, pluginCount);
             Array.Copy(pluginFrameOverhead, stats.PluginOverhead, pluginCount);
             Array.Copy(pluginFrameInvocations, stats.PluginInvocations, pluginCount);
             Array.Copy(pluginWorstTicks, stats.PluginWorstTicks, pluginCount);
             Array.Copy(pluginFrames, stats.PluginFrames, pluginCount);
-            Array.Copy(slowest, stats.Slowest, slowCount);
-            Array.Sort(stats.Slowest, (left, right) => right.Ticks.CompareTo(left.Ticks));
             return stats;
         }
 

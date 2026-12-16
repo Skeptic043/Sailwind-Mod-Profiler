@@ -1,62 +1,53 @@
 # Sailwind Mod Profiler
 
-Sailwind Mod Profiler records whole-frame times and shows how much time it measured in instrumented BepInEx mod code. Profiled mods need no changes and no dependency on the profiler.
-
-This is currently a local test build. Its instrumentation and Mod Synchronizer package import have offline coverage. Game-side sail attribution still needs an installed capture.
+Find out which mods cost frame time in your game. Press a key, play normally for two minutes, and read what each mod cost and what caused each stutter.
 
 ## Install
 
-Requires Sailwind with BepInEx 5.
+### Mod managers
 
-1. Select the ModPack you use to launch Sailwind in Sailwind Mod Synchronizer.
-2. Choose **Downloads → Import mod file…** and select the profiler ZIP.
-3. Launch Sailwind with **Play**.
+Install Sailwind Mod Profiler through [Sailwind Mod Synchronizer](https://github.com/foxyv/SailwindModSynchronizer/releases/latest), then launch Sailwind through it. You can also choose **Downloads → Import mod file…** in Mod Synchronizer and select the profiler ZIP.
 
-## Using the profiler
+### Manual installation
 
-The profiler does nothing until you press `F10`. It then prepares by installing its timing hooks, and starts recording once they are all in place. Nothing is recorded while it prepares, and the game runs slowly during that time because most of each frame goes to installing hooks. A line in the top-left corner always shows what the profiler is doing: preparing with the hooks left, recording with the elapsed time, or removing hooks afterwards. Press `F10` while it prepares to cancel. Press `F10` again to stop the recording, or let it stop by itself after 120 seconds. The hooks are then removed the same way, and a new capture can start once that finishes. You can leave the profiler installed alongside any mod list.
+1. Install [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) in your Sailwind game folder, following its installation instructions.
+2. Download and extract the [Sailwind Mod Profiler ZIP](https://github.com/Skeptic043/Sailwind-Mod-Profiler/releases/latest). Copy its `BepInEx/plugins/SailwindModProfiler` folder into `BepInEx/plugins` in your Sailwind folder.
+3. Launch Sailwind normally.
 
-Each capture writes two files under `BepInEx/SailwindModProfiler/Profiles` in the active Mod Synchronizer instance:
+## How it works
 
-- `profile-<time>.txt` is a readable ranking: frame-time and game-phase averages and percentiles, each mod's cost and calls per frame and its worst frame, the 10 slowest frames with the mods and methods inside them, and the most expensive methods
-- `profile-<time>.jsonl` holds the same figures as JSON, plus every loaded mod with its version and the exact list of hooked methods
+The profiler does nothing until you press `F10`. It then installs its timing hooks, which slows the game down for a moment, and starts recording once they are in place. A line in the top-left corner always shows what it is doing. Play the way you normally do, ideally where your game feels slow, until it stops by itself after two minutes or you press `F10` again. Press `F10` while it prepares to cancel.
 
-The game phase is the main thread's physics, script and animation work in each frame, up to the end of `LateUpdate`. `OnGUI`, render callbacks, rendering and waiting for the graphics card come after it, so it shows CPU-side cost even when the frame rate is limited by the graphics card, but leaves out the cost of on-screen IMGUI menus and overlays.
+The results window opens when the capture finishes, and `F11` shows or hides it again. `This run` shows the average frame time split into the game phase (scripts, physics and animation) and rendering, every mod that recorded more than 0.1 ms per frame with its share of the frame, and the stutters: when each happened, how long it took, which mod's code was most of it, if any, and whether a garbage collection ran in it. `Show details` adds the full tables of mods and methods for mod authors. `Compare` lists your recent runs side by side with the mods that were added, removed or updated between them. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
 
-`Frames` detail records frame and game-phase times with no timing hooks at all, so the measurement is the same whatever mods are loaded. Use it to compare runs of the same scene with a mod on and off: the difference is that mod's whole cost, including work the hooks cannot see.
-
-The default `Boundary` detail times the places where the game calls into a mod: Unity callbacks such as `Update`, `FixedUpdate` and `OnGUI`, coroutine steps, and Harmony prefixes, postfixes and finalizers, including ones registered while the capture runs. That covers a mod's main-thread work at a few hooks per mod. `Deep` detail times every method in the selected mods, or in all of them when `Mods` is empty, to find the exact expensive call. It takes longer to prepare.
-
-The mod ranking and slowest-frame details show time spent in instrumented main-thread calls. Mods with no timed calls or no installed hooks get a coverage entry. Calls on audio and worker threads are listed separately as wall time, so a decoder loop that runs for the whole capture reports its full lifetime there.
-
-Manual Boundary captures also show fitted and active mod sails when the profiler can verify their prefab registration. Supported examples include the Gaff Pack and the loose-footed spritsails, staysails and flying sail from More Sailwind Sails. The game-side timings cover the sail update and physics callbacks and exclude work already counted in instrumented mod calls. Shared cloth simulation and rendering stay in the whole-frame figures.
-
-The profiler counts every call to an instrumented method. While a method runs more than 20,000 times a second it times a random share of its calls, about 500 a second, and estimates the rest from them. The mod ranking and method lists include those estimates, and the report shows how many calls were timed. Slow frames show time as recorded.
-
-Each capture begins by measuring what a timing hook costs on that computer. The hooks' share of each timed call, including hooks on calls nested inside it, is removed from mod and method times, and the report states how much time the hooks added per frame in all. The measurement is taken in a tight loop, so it is a lower bound. Frame and game-phase times still include that overhead, so compare them only between captures with the same hooks, or use `Frames` detail.
+The figures only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's own simulation and rendering instead, and so does work a mod does inside the game's own methods. To see a mod's whole cost, set `Detail` to `Frames`, record a run with the mod and a run without it in the same place, and compare the two.
 
 ## Configuration
 
-Edit `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` in the same installation or profile. `Detail` and `Mods` apply to the next capture.
+Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after the first launch, or in game with [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager).
 
-| Setting | Default | Effect |
+| Setting | Default | Options |
 | --- | --- | --- |
 | `ToggleKey` | `F10` | Starts or stops a capture. |
-| `CaptureSeconds` | `120` | Stops a capture after this many seconds. Set `0` to stop only with the toggle key. |
-| `Detail` | `Boundary` | `Boundary` times mod entry points. `Deep` times every method in the selected mods. `Frames` records frame and game-phase times only, with no hooks. |
-| `Mods` | empty | Comma-separated plugin GUIDs or names to profile. Empty profiles every loaded mod. |
-| `CaptureStartup` | `false` | Starts a capture when the profiler loads, to include mod loading. Its hooks, including those for mods that load after the profiler, go in all at once during loading, which lengthens it. |
+| `ResultsKey` | `F11` | Shows or hides the results window. |
+| `CaptureSeconds` | `120` | Stops a capture after this many seconds. `0` stops only with `ToggleKey`. |
+| `Detail` | `Boundary` | `Boundary` times every place the game calls into a mod. `Deep` times every method in the selected mods, to find the exact expensive call, and takes longer to prepare. `Frames` records frame times only, with no hooks, for comparing runs with and without a mod. |
+| `Mods` | empty | Comma-separated mod names or GUIDs to profile. Empty profiles every mod. |
+| `StutterMultiplier` | `2` | A frame longer than this many times your usual frame counts as a stutter. Applies to the next capture. |
+| `CaptureStartup` | `false` | Starts a capture as soon as the profiler loads, to include mod loading. |
+| `ReportThresholdMs` | `0.1` | Mods with more recorded time than this, in milliseconds per frame, are listed by name. |
+| `ShowResultsWindow` | `true` | Opens the results window when a capture finishes. |
+| `WriteReportFile` | `true` | Saves each report as a text file in `BepInEx/SailwindModProfiler/Profiles`. |
+| `CompareRuns` | `5` | How many recent runs `Compare` shows. |
 
-## Compatibility and limitations
+## Compatibility
 
-This is targeted diagnostic coverage, not complete CPU attribution. A mod can do work inside the game's own methods, such as a transpiler or a replaced method body, and that time is counted as game time. Another mod or the game can also do work inside a measured call.
-
-`Deep` detail on every mod means thousands of hooks, so preparing and removing them takes noticeably longer than `Boundary`. To keep that down, `Deep` skips tiny methods such as property accessors, whose time is counted in the method that calls them. Naming a few mods in `Mods` makes a `Deep` capture start much sooner. The first frame of each capture is left out of the frame figures.
-
-Timing uses `Stopwatch` because Sailwind's player build does not expose Unity's development-build profiler recorders. Each mod's total avoids double-counting calls nested within that same mod. The measured mod total avoids double-counting across all mods.
-
-The current offline tests use BepInEx 5.4.23.5 and its bundled HarmonyX. They also import the finished ZIP with the current Sailwind Mod Synchronizer package code and verify that every packaged runtime file survives. Installed startup, hotkey handling, file output, gameplay overhead and results from real mods still need in-game acceptance.
+The profiler works alongside any mod list and needs no changes in the mods it measures. It times main-thread work, so a mod that does its work inside the game's own methods shows up as game time.
 
 ## AI Use
 
 AI was used to write all of the code in this project. The original concept, design direction, testing, debugging, and release decisions are my own. If you prefer not to use mods developed with AI assistance, I understand and respect that choice.
+
+## Links
+
+[Report an issue](https://github.com/Skeptic043/Sailwind-Mod-Profiler/issues) · [Source code](https://github.com/Skeptic043/Sailwind-Mod-Profiler) · [Build instructions](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/BUILDING.md) · [License](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/LICENSE) · [Support on Ko-fi](https://ko-fi.com/skeptic043) · skeptic043

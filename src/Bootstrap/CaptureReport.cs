@@ -1,16 +1,313 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
 
 namespace SailwindModProfiler.Runtime
 {
-    // The plain-text ranking written beside each capture.
+    // Everything one finished capture measured, kept so its report can be written again with other settings.
+    internal sealed class CaptureResult
+    {
+        internal CaptureSnapshot Main;
+        internal CaptureSnapshot Background;
+        internal FrameStats Frames;
+        internal long Frequency;
+        internal string[] UntimedPlugins = new string[0];
+        internal int ProfiledMods;
+        // GUIDs of the mods this capture hooked; others can have figures left from an earlier capture.
+        internal HashSet<string> ProfiledGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal sealed class ReportOptions
+    {
+        internal string Title = "";
+        internal int LoadedMods;
+        // Empty when every loaded mod was profiled.
+        internal string Selection = "";
+        internal double ThresholdMs = 0.1;
+        // Plugin GUID to version, for the names in the report.
+        internal Func<string, string> Version = guid => null;
+    }
+
+    // The plain-text report: a factual summary for players, then details for mod authors.
     internal static class CaptureReport
     {
-        internal static string Text(CaptureSnapshot main, CaptureSnapshot background, FrameStats frames, long frequency,
-            string[] untimedPlugins = null)
+        private const int Width = 72;
+        private const int ListedStutters = 30;
+
+        internal static string Text(CaptureResult result, ReportOptions options) =>
+            Summary(result, options) + Environment.NewLine + Details(result);
+
+        internal static string Summary(CaptureResult result, ReportOptions options)
         {
+            CaptureSnapshot main = result.Main;
+            FrameStats frames = result.Frames;
+            long frequency = result.Frequency;
+            var text = new StringBuilder(4096);
+            double count = Math.Max(1, frames.Frames);
+            double seconds = frames.TotalTicks / (double)frequency;
+            double Ms(double ticks) => ticks * 1000.0 / frequency;
+            void Line(string format, params object[] values) =>
+                text.AppendFormat(CultureInfo.InvariantCulture, format, values).AppendLine();
+            void Paragraph(string format, params object[] values) =>
+                text.Append(Wrap(string.Format(CultureInfo.InvariantCulture, format, values), "")).AppendLine();
+
+            text.AppendLine(options.Title);
+            Line("Loaded mods: {0}", options.LoadedMods);
+            if (!string.IsNullOrEmpty(options.Selection))
+                Line("Profiled mods: {0} (selected in the Mods setting: {1})", result.ProfiledMods, options.Selection);
+            text.AppendLine();
+
+            double frameMs = Ms(frames.TotalTicks) / count;
+            double gameMs = frames.GamePhase.Count > 0 ? Ms(frames.GamePhase.TotalTicks) / frames.GamePhase.Count : 0;
+            double fps = seconds > 0 ? frames.Frames / seconds : 0;
+            if (frames.GamePhase.Count > 0)
+                Paragraph("Average frame: {0:0.0} ms ({1:0} fps). Game phase (scripts, physics, animation): {2:0.0} ms. " +
+                    "Rendering and everything after: {3:0.0} ms.", frameMs, fps, gameMs, Math.Max(0, frameMs - gameMs));
+            else Paragraph("Average frame: {0:0.0} ms ({1:0} fps).", frameMs, fps);
+
+            bool hooked = main.Cost.Measured || main.Plugins.Any(plugin => plugin.Calls > 0);
+            if (!hooked)
+            {
+                Paragraph("Frames detail: no timing hooks, so the figures above have no profiler overhead and mod " +
+                    "costs were not recorded. Compare this run with one where a mod is turned off to see that mod's " +
+                    "whole cost.");
+                text.AppendLine();
+                Stutters(text, result, options, null);
+                return text.ToString();
+            }
+            if (main.Cost.Measured) Line("Profiler hooks added about {0:0.0##} ms per frame.", HookMs(result) / count);
+            else text.AppendLine("The profiler hooks' own cost could not be measured and is included in mod times.");
+            text.AppendLine();
+
+            Dictionary<int, List<SlowFrame>> stutterMods = AssignStutters(frames);
+            double threshold = options.ThresholdMs;
+            int[] listed = Enumerable.Range(0, main.Plugins.Length)
+                .Where(plugin => Ms(frames.NetPluginTicks(plugin)) / count > threshold || stutterMods.ContainsKey(plugin))
+                .OrderByDescending(plugin => frames.NetPluginTicks(plugin))
+                .ToArray();
+            string thresholdText = Number(threshold);
+            if (listed.Length != 0)
+            {
+                Line("Mods with a recorded cost in this run (over {0} ms per frame)", thresholdText);
+                string[] names = listed.Select(plugin => Name(main, options, plugin)).ToArray();
+                int nameWidth = Math.Min(36, names.Max(name => name.Length));
+                for (int i = 0; i < listed.Length; i++)
+                {
+                    int plugin = listed[i];
+                    double modMs = Ms(frames.NetPluginTicks(plugin)) / count;
+                    string figure = (modMs < 0.1 ? modMs.ToString("0.000", CultureInfo.InvariantCulture) :
+                        modMs.ToString("0.00", CultureInfo.InvariantCulture)) + " ms/frame";
+                    string share = modMs > threshold
+                        ? string.Format(CultureInfo.InvariantCulture, "{0,4:0.0}% of frame", Share(modMs, frameMs)) +
+                            (gameMs > 0 ? string.Format(CultureInfo.InvariantCulture, ", {0,2:0}% of game phase",
+                                Share(modMs, gameMs)) : "")
+                        : "below threshold, listed for stutters";
+                    Line("  {0}  {1,14}   {2}", names[i].PadRight(nameWidth), figure, share);
+                }
+                text.AppendLine();
+            }
+            else Line("No mod had a recorded cost over {0} ms per frame in this run.", thresholdText);
+
+            int others = Math.Max(0, result.ProfiledMods - listed.Length);
+            if (listed.Length == 0)
+                Line("All {0} profiled mods were below {1} ms per frame in this test.", result.ProfiledMods, thresholdText);
+            else if (others > 0)
+                Line("All other {0}mods ({1}) were below {2} ms per frame in this test.",
+                    string.IsNullOrEmpty(options.Selection) ? "" : "profiled ", others, thresholdText);
+            Line("Recorded mod code in total: {0:0.00} ms of the {1:0.0} ms frame ({2:0}%).",
+                Ms(frames.NetOwnedTicks()) / count, frameMs, Share(frames.NetOwnedTicks(), frames.TotalTicks));
+            Paragraph("Time spent inside the game's own methods, rendering, and objects mods add to the world is not " +
+                "part of these figures.");
+            text.AppendLine();
+
+            Stutters(text, result, options, stutterMods);
+            return text.ToString();
+        }
+
+        // Each stutter goes to the mod whose code was more than half of the time the frame ran over the median.
+        internal static Dictionary<int, List<SlowFrame>> AssignStutters(FrameStats frames)
+        {
+            var assigned = new Dictionary<int, List<SlowFrame>>();
+            foreach (SlowFrame frame in frames.Stutters)
+            {
+                int plugin = Culprit(frame, frames.MedianTicks);
+                if (plugin < 0) continue;
+                if (!assigned.TryGetValue(plugin, out List<SlowFrame> list)) assigned[plugin] = list = new List<SlowFrame>();
+                list.Add(frame);
+            }
+            return assigned;
+        }
+
+        private static int Culprit(SlowFrame frame, long medianTicks)
+        {
+            if (frame.Plugins.Length == 0) return -1;
+            long extra = Math.Max(1, frame.Ticks - medianTicks);
+            return frame.PluginTicks[0] * 2 > extra ? frame.Plugins[0] : -1;
+        }
+
+        private static void Stutters(StringBuilder text, CaptureResult result, ReportOptions options,
+            Dictionary<int, List<SlowFrame>> stutterMods)
+        {
+            FrameStats frames = result.Frames;
+            CaptureSnapshot main = result.Main;
+            long frequency = result.Frequency;
+            double Ms(double ticks) => ticks * 1000.0 / frequency;
+            void Line(string format, params object[] values) =>
+                text.AppendFormat(CultureInfo.InvariantCulture, format, values).AppendLine();
+
+            double seconds = frames.TotalTicks / (double)frequency;
+            string times = frames.StutterMultiplier == 2 ? "twice" :
+                Number(frames.StutterMultiplier) + " times";
+            string definition = string.Format(CultureInfo.InvariantCulture,
+                "A stutter is a frame that took more than {0} the usual {1:0.0} ms (over {2:0.0} ms here).",
+                times, Ms(frames.MedianTicks), Ms(frames.StutterThresholdTicks));
+            int total = frames.Stutters.Length + frames.UnrecordedStutters;
+            if (total == 0)
+            {
+                text.Append(Wrap("Stutters: none in " + Number(Math.Round(seconds)) + " s. " + definition, ""))
+                    .AppendLine();
+                return;
+            }
+            string often = seconds / total >= 1.5
+                ? string.Format(CultureInfo.InvariantCulture, ", about one every {0:0} s", seconds / total)
+                : string.Format(CultureInfo.InvariantCulture, ", about {0:0.#} a second", total / seconds);
+            text.Append(Wrap(string.Format(CultureInfo.InvariantCulture, "Stutters: {0} in {1:0} s{2}. {3}",
+                total, seconds, often, definition), "")).AppendLine();
+            if (frames.UnrecordedStutters > 0)
+                Line("Details were kept for the first {0}; the other {1} are counted only.", frames.Stutters.Length,
+                    frames.UnrecordedStutters);
+            text.AppendLine();
+
+            var rows = new List<string[]>();
+            var claimed = new HashSet<SlowFrame>();
+            if (stutterMods != null)
+                foreach (KeyValuePair<int, List<SlowFrame>> group in stutterMods.OrderByDescending(pair => pair.Value.Count))
+                {
+                    List<SlowFrame> list = group.Value;
+                    foreach (SlowFrame frame in list) claimed.Add(frame);
+                    double low = list.Min(frame => Ms(frame.PluginTicks[0]));
+                    double high = list.Max(frame => Ms(frame.PluginTicks[0]));
+                    string range = Math.Abs(high - low) < 0.05 ? high.ToString("0.0", CultureInfo.InvariantCulture)
+                        : low.ToString("0.0", CultureInfo.InvariantCulture) + "-" +
+                            high.ToString("0.0", CultureInfo.InvariantCulture);
+                    string detail = list.Count == 1
+                        ? range + " ms of mod code, " + When(list, frequency)
+                        : range + " ms of mod code each, " + When(list, frequency);
+                    rows.Add(new[] { Name(main, options, group.Key), Plural(list.Count, "stutter") + ", " + detail });
+                }
+            SlowFrame[] rest = frames.Stutters.Where(frame => !claimed.Contains(frame)).ToArray();
+            int collected = rest.Count(frame => frame.Collections > 0);
+            int plain = rest.Length - collected;
+            bool hooked = stutterMods != null;
+            if (collected > 0)
+                rows.Add(new[] { "Garbage collection", Plural(collected, "stutter") +
+                    (hooked ? ", no mod was most of the extra time in " + (collected == 1 ? "it" : "them") : "") });
+            if (plain > 0)
+                rows.Add(new[] { hooked ? "Game or rendering" : "No garbage collection", Plural(plain, "stutter") +
+                    (hooked ? ", no garbage collection and no mod was most of the extra time" :
+                        " (game, rendering or mod code; Frames detail records no mod times)") });
+            int labelWidth = rows.Count == 0 ? 0 : Math.Min(30, rows.Max(row => row[0].Length));
+            foreach (string[] row in rows)
+                text.Append(Wrap(row[1], "  " + row[0].PadRight(labelWidth) + "  ")).AppendLine();
+            text.AppendLine();
+
+            SlowFrame[] shown = frames.Stutters.Length <= ListedStutters ? frames.Stutters :
+                frames.Stutters.OrderByDescending(frame => frame.Ticks).Take(ListedStutters)
+                    .OrderBy(frame => frame.StartTicks).ToArray();
+            if (shown.Length < frames.Stutters.Length)
+                Line("The {0} longest of {1} recorded stutters, in order:", shown.Length, frames.Stutters.Length);
+            foreach (SlowFrame frame in shown)
+            {
+                string first = string.Format(CultureInfo.InvariantCulture, "  At {0}  {1:0.0} ms",
+                    Clock(frame.StartTicks, frequency), Ms(frame.Ticks));
+                if (frame.GamePhaseTicks > 0)
+                    first += string.Format(CultureInfo.InvariantCulture, "  game phase {0:0.0} ms, render {1:0.0} ms",
+                        Ms(frame.GamePhaseTicks), Ms(Math.Max(0, frame.Ticks - frame.GamePhaseTicks)));
+                text.AppendLine(first);
+                var parts = new List<string>();
+                for (int i = 0; i < frame.Plugins.Length && parts.Count < 2; i++)
+                {
+                    if (Ms(frame.PluginTicks[i]) < 0.05) break;
+                    string method = TopMethod(main, frame, frame.Plugins[i]);
+                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1:0.0} ms{2}",
+                        main.PluginNames[frame.Plugins[i]], Ms(frame.PluginTicks[i]),
+                        method == null ? "" : " (" + method + ")"));
+                }
+                if (parts.Count == 0)
+                    parts.Add(!hooked ? "no mod times recorded" : frame.OwnedTicks > 0
+                        ? string.Format(CultureInfo.InvariantCulture, "mod code {0:0.00} ms", Ms(frame.OwnedTicks))
+                        : "no mod code recorded");
+                else if (frame.Plugins.Length > 1 && Ms(frame.OwnedTicks) >= 0.05)
+                    parts.Insert(0, string.Format(CultureInfo.InvariantCulture, "mod code {0:0.0} ms:", Ms(frame.OwnedTicks)));
+                parts.Add(frame.Collections > 0 ? "garbage collection" : "no garbage collection");
+                string second = string.Join(", ", parts.ToArray()).Replace(":,", ":");
+                text.Append(Wrap(second, new string(' ', 11))).AppendLine();
+            }
+        }
+
+        // When a mod's stutters happened: a steady interval when there is one, otherwise the times.
+        private static string When(List<SlowFrame> list, long frequency)
+        {
+            if (list.Count == 1) return "at " + Clock(list[0].StartTicks, frequency);
+            string first = Clock(list[0].StartTicks, frequency);
+            string last = Clock(list[list.Count - 1].StartTicks, frequency);
+            if (list.Count >= 3)
+            {
+                double[] gaps = new double[list.Count - 1];
+                for (int i = 1; i < list.Count; i++)
+                    gaps[i - 1] = (list[i].StartTicks - list[i - 1].StartTicks) / (double)frequency;
+                double[] sorted = gaps.OrderBy(gap => gap).ToArray();
+                double median = sorted[sorted.Length / 2];
+                if (median >= 0.5 && gaps.All(gap => Math.Abs(gap - median) <= median * 0.2))
+                    return string.Format(CultureInfo.InvariantCulture, "every {0} s from {1} to {2}",
+                        Number(Math.Round(median, median < 10 ? 1 : 0)), first, last);
+            }
+            const int Shown = 5;
+            string listed = string.Join(", ", list.Take(Shown).Select(frame => Clock(frame.StartTicks, frequency)).ToArray());
+            return "at " + listed + (list.Count > Shown ? " and " + (list.Count - Shown) + " more until " + last : "");
+        }
+
+        private static string TopMethod(CaptureSnapshot main, SlowFrame frame, int plugin)
+        {
+            for (int i = 0; i < frame.Methods.Length; i++)
+                if (main.MethodPlugins[frame.Methods[i]] == plugin) return ShortMethod(main.MethodNames[frame.Methods[i]]);
+            return null;
+        }
+
+        // "Namespace.Type+Nested.Method(Args)" becomes "Nested.Method".
+        internal static string ShortMethod(string name)
+        {
+            int open = name.IndexOf('(');
+            if (open >= 0) name = name.Substring(0, open);
+            string[] parts = name.Split('.', '+');
+            return parts.Length <= 2 ? name : parts[parts.Length - 2] + "." + parts[parts.Length - 1];
+        }
+
+        private static string Name(CaptureSnapshot main, ReportOptions options, int plugin)
+        {
+            string version = options.Version(main.PluginGuids[plugin]);
+            return main.PluginNames[plugin] + (string.IsNullOrEmpty(version) ? "" : " " + version);
+        }
+
+        internal static double HookMs(CaptureResult result)
+        {
+            HookCost cost = result.Main.Cost;
+            if (!cost.Measured) return 0;
+            double hooks = 0;
+            foreach (MetricSnapshot method in result.Main.Methods)
+                hooks += method.Calls * cost.Timed + (method.Invocations - method.Calls) * cost.Untimed;
+            return hooks * 1000.0 / result.Frequency;
+        }
+
+        // The tables behind the summary: every timed mod and method, sampling and background threads.
+        internal static string Details(CaptureResult result)
+        {
+            CaptureSnapshot main = result.Main;
+            CaptureSnapshot background = result.Background;
+            FrameStats frames = result.Frames;
+            long frequency = result.Frequency;
             var text = new StringBuilder(4096);
             double count = Math.Max(1, frames.Frames);
             double seconds = frames.TotalTicks / (double)frequency;
@@ -24,8 +321,8 @@ namespace SailwindModProfiler.Runtime
                     label, Ms(durations.TotalTicks) / Math.Max(1, durations.Count), Ms(durations.Percentile(0.5)),
                     Ms(durations.Percentile(0.95)), Ms(durations.Percentile(0.99)), Ms(durations.MaximumTicks));
 
-            Line("{0:0.0} s over {1} frames, {2:0.0} fps on average", seconds, frames.Frames,
-                seconds > 0 ? frames.Frames / seconds : 0);
+            text.AppendLine("DETAILS FOR MOD AUTHORS");
+            Line("{0:0.0} s over {1} frames. {2} garbage collections.", seconds, frames.Frames, frames.Collections);
             Spread("Frame time", frames.FrameTimes);
             if (frames.GamePhase.Count > 0)
                 Spread("Game phase (physics, scripts and animation to the end of LateUpdate; not OnGUI or rendering)",
@@ -34,24 +331,15 @@ namespace SailwindModProfiler.Runtime
             bool timed = cost.Measured || main.Plugins.Any(plugin => plugin.Calls > 0);
             if (!timed)
             {
-                Line("No timing hooks, so the figures above are free of profiler overhead. {0} garbage collections.",
-                    frames.Collections);
+                text.AppendLine("No timing hooks, so the figures above are free of profiler overhead.");
                 return text.ToString();
             }
 
-            Line("Mod code: {0:0.000} ms per frame, {1:0.0}% of frame time. {2} garbage collections.",
-                Ms(frames.NetOwnedTicks()) / count, Share(frames.NetOwnedTicks(), frames.TotalTicks),
-                frames.Collections);
             if (cost.Measured)
-            {
-                double hooks = 0;
-                foreach (MetricSnapshot method in main.Methods)
-                    hooks += method.Calls * cost.Timed + (method.Invocations - method.Calls) * cost.Untimed;
                 Line("Profiler hooks: at least {0:0} ns per timed call and {1:0} ns per skipped call, about {2:0.000} ms " +
                     "per frame in all. Frame and game-phase times include that. Mod and method times have the hooks' " +
                     "measured share removed, including hooks on calls nested inside them.",
-                    Ns(cost.Timed), Ns(cost.Untimed), Ms(hooks) / count);
-            }
+                    Ns(cost.Timed), Ns(cost.Untimed), HookMs(result) / count);
             else text.AppendLine("The hooks' cost could not be measured, so mod times include the profiler's own overhead.");
             text.AppendLine("Mod times include work inside their calls, such as game code and other mods' patches.");
             if (main.SampledMethodsByPlugin.Any(methods => methods > 0) || background.SampledMethodsByPlugin.Any(methods => methods > 0))
@@ -73,24 +361,12 @@ namespace SailwindModProfiler.Runtime
                     (main.SampledMethodsByPlugin[plugin] == 0 ? "" : " (includes sampled calls)"));
             text.AppendLine();
 
-            if (untimedPlugins != null && untimedPlugins.Length != 0)
+            if (result.UntimedPlugins.Length != 0)
             {
                 text.AppendLine("SELECTED MODS WITHOUT MAIN-THREAD TIMINGS");
-                foreach (string row in untimedPlugins) Line("  {0}", row);
+                foreach (string row in result.UntimedPlugins) Line("  {0}", row);
                 text.AppendLine();
             }
-
-            text.AppendLine("SLOWEST FRAMES (time as recorded)");
-            foreach (SlowFrame frame in frames.Slowest.Take(10))
-            {
-                Line("  frame {0}: {1:0.00} ms, mods {2:0.00} ms{3}", frame.Frame, Ms(frame.Ticks), Ms(frame.OwnedTicks),
-                    frame.Collections > 0 ? ", garbage collection" : "");
-                for (int i = 0; i < frame.Plugins.Length && i < 3; i++)
-                    Line("      {0,8:0.00} ms  {1}", Ms(frame.PluginTicks[i]), main.PluginNames[frame.Plugins[i]]);
-                for (int i = 0; i < frame.Methods.Length && i < 3; i++)
-                    Line("      {0,8:0.00} ms    {1}", Ms(frame.MethodTicks[i]), main.MethodNames[frame.Methods[i]]);
-            }
-            text.AppendLine();
 
             const string MethodHeader = "  ms/frame  total ms  average us    max ms       calls  mod: method";
             text.AppendLine("METHODS BY TOTAL TIME (each includes the methods it calls)");
@@ -147,6 +423,41 @@ namespace SailwindModProfiler.Runtime
             }
         }
 
+        internal static string Clock(long ticks, long frequency)
+        {
+            long total = Math.Max(0, ticks / frequency);
+            return total >= 3600
+                ? string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}:{2:00}", total / 3600, total / 60 % 60, total % 60)
+                : string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}", total / 60, total % 60);
+        }
+
+        private static string Plural(int count, string noun) => count + " " + noun + (count == 1 ? "" : "s");
+
+        internal static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
         private static double Share(double part, double whole) => whole > 0 ? part * 100.0 / whole : 0;
+
+        // Wraps at the report width; lines after the first are indented to line up under the text.
+        internal static string Wrap(string value, string lead) => Wrap(value, lead, new string(' ', lead.Length));
+
+        internal static string Wrap(string value, string lead, string indent)
+        {
+            var text = new StringBuilder();
+            string line = lead;
+            bool empty = true;
+            foreach (string word in value.Split(' '))
+            {
+                if (word.Length == 0) continue;
+                if (!empty && line.Length + 1 + word.Length > Width)
+                {
+                    text.AppendLine(line);
+                    line = indent;
+                    empty = true;
+                }
+                line += (empty ? "" : " ") + word;
+                empty = false;
+            }
+            return text.Append(line).ToString();
+        }
     }
 }

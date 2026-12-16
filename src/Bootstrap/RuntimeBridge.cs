@@ -130,9 +130,23 @@ namespace SailwindModProfiler.Runtime
         public static string SlowFramesJson() =>
             CaptureJson.SlowFrames(Accumulator.SnapshotSession(), Accumulator.SnapshotFrames(), Stopwatch.Frequency);
 
-        public static string ReportText() => CaptureReport.Text(Accumulator.SnapshotSession(),
-            Accumulator.SnapshotBackground(), Accumulator.SnapshotFrames(), Stopwatch.Frequency,
-            Instrumentation.UntimedPlugins());
+        // The finished capture's figures; they stay valid after the hooks are removed.
+        internal static CaptureResult Result() => new CaptureResult
+        {
+            Main = Accumulator.SnapshotSession(),
+            Background = Accumulator.SnapshotBackground(),
+            Frames = Accumulator.SnapshotFrames(),
+            Frequency = Stopwatch.Frequency,
+            UntimedPlugins = Instrumentation.UntimedPlugins(),
+            ProfiledMods = Instrumentation.PluginNames().Count(),
+            ProfiledGuids = new System.Collections.Generic.HashSet<string>(Instrumentation.PluginGuids(),
+                StringComparer.OrdinalIgnoreCase)
+        };
+
+        public static string ReportText() => CaptureReport.Text(Result(), new ReportOptions());
+
+        // Applies from the next capture.
+        public static void SetStutterMultiplier(double multiplier) => Accumulator.SetStutterMultiplier(multiplier);
 
         public static void UpdateSampling() => UpdateSampling(Stopwatch.GetTimestamp());
 

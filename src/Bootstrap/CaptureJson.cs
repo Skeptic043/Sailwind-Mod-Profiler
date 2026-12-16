@@ -62,17 +62,23 @@ namespace SailwindModProfiler.Runtime
             return json.Append("]}").ToString();
         }
 
-        // The slowest frames of the capture, slowest first, each with the measured mod work inside it.
+        // Every stutter of the capture in the order it happened, each with the measured mod work inside it.
         internal static string SlowFrames(CaptureSnapshot main, FrameStats frames, long frequency)
         {
             var json = new StringBuilder(1024);
-            json.Append("{\"type\":\"slow_frames\",\"frames\":[");
-            for (int i = 0; i < frames.Slowest.Length; i++)
+            json.Append("{\"type\":\"stutters\",\"median_frame_ms\":").Append(Milliseconds(frames.MedianTicks, frequency))
+                .Append(",\"multiplier\":").Append(Number(frames.StutterMultiplier))
+                .Append(",\"threshold_ms\":").Append(Milliseconds(frames.StutterThresholdTicks, frequency))
+                .Append(",\"unrecorded\":").Append(frames.UnrecordedStutters)
+                .Append(",\"frames\":[");
+            for (int i = 0; i < frames.Stutters.Length; i++)
             {
-                SlowFrame frame = frames.Slowest[i];
+                SlowFrame frame = frames.Stutters[i];
                 if (i != 0) json.Append(',');
                 json.Append("{\"frame\":").Append(frame.Frame)
+                    .Append(",\"at_s\":").Append(Number(frame.StartTicks / (double)frequency))
                     .Append(",\"frame_ms\":").Append(Milliseconds(frame.Ticks, frequency))
+                    .Append(",\"game_phase_ms\":").Append(Milliseconds(frame.GamePhaseTicks, frequency))
                     .Append(",\"owned_ms\":").Append(Milliseconds(frame.OwnedTicks, frequency))
                     .Append(",\"gc0\":").Append(frame.Collections)
                     .Append(",\"plugins\":[");

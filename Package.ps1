@@ -22,6 +22,7 @@ Copy-Item -LiteralPath (Join-Path $root 'src\Plugin\bin\Release\net471\SailwindM
     -Destination (Join-Path $stage 'BepInEx\plugins\SailwindModProfiler\SailwindModProfiler.dll')
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $root 'CHANGELOG.md') -Destination $stage
 
 New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }

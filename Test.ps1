@@ -37,7 +37,8 @@ Expand-Archive -LiteralPath $zip -DestinationPath $validation
 $expected = @(
     'BepInEx\plugins\SailwindModProfiler\SailwindModProfiler.dll',
     'README.md',
-    'LICENSE'
+    'LICENSE',
+    'CHANGELOG.md'
 )
 foreach ($relative in $expected) {
     if (-not (Test-Path -LiteralPath (Join-Path $validation $relative))) {

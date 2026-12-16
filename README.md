@@ -24,7 +24,7 @@ The figures only count code that runs inside a mod. Objects a mod adds to the wo
 
 ## Configuration
 
-Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after the first launch, or in game with [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager).
+Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after the first launch, or in game with the BepInEx 5 version of [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager).
 
 | Setting | Default | Options |
 | --- | --- | --- |
@@ -50,4 +50,4 @@ AI was used to write all of the code in this project. The original concept, desi
 
 ## Links
 
-[Report an issue](https://github.com/Skeptic043/Sailwind-Mod-Profiler/issues) · [Source code](https://github.com/Skeptic043/Sailwind-Mod-Profiler) · [Build instructions](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/BUILDING.md) · [License](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/LICENSE) · [Support on Ko-fi](https://ko-fi.com/skeptic043) · skeptic043
+[Report an issue](https://github.com/Skeptic043/Sailwind-Mod-Profiler/issues) · [Source code](https://github.com/Skeptic043/Sailwind-Mod-Profiler) · [Release notes](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/CHANGELOG.md) · [Build instructions](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/BUILDING.md) · [License](https://github.com/Skeptic043/Sailwind-Mod-Profiler/blob/main/LICENSE) · [Support on Ko-fi](https://ko-fi.com/skeptic043) · skeptic043

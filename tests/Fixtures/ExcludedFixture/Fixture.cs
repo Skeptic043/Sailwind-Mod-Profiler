@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 using BepInEx;
 
@@ -8,4 +9,10 @@ public static class ExcludedTarget
 {
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Run() { }
+
+    public static IEnumerator Routine()
+    {
+        Run();
+        yield return null;
+    }
 }

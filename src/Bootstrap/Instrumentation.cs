@@ -1,9 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using BepInEx;
@@ -11,63 +13,276 @@ using HarmonyLib;
 
 namespace SailwindModProfiler.Runtime
 {
+    // Timing hooks exist only between Arm and Disarm, so an idle profiler costs the game nothing.
     internal static class Instrumentation
     {
         private sealed class TargetAssembly
         {
             internal Assembly Assembly;
-            internal PersonalMod Mod;
+            internal string Guid;
+            internal string Name;
             internal int PluginId;
             internal int Patched;
             internal int Skipped;
             internal readonly List<string> Methods = new List<string>();
         }
 
+        // Unity calls these by name on MonoBehaviours. Together with coroutine steps and Harmony callbacks
+        // they are where a mod's main-thread work begins.
+        private static readonly HashSet<string> UnityMessages = new HashSet<string>
+        {
+            "Awake", "Start", "OnEnable", "OnDisable", "OnDestroy", "Update", "LateUpdate", "FixedUpdate", "OnGUI",
+            "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnCollisionEnter", "OnCollisionStay",
+            "OnCollisionExit", "OnPreCull", "OnPreRender", "OnPostRender", "OnRenderObject", "OnWillRenderObject",
+            "OnRenderImage", "OnBecameVisible", "OnBecameInvisible", "OnAnimatorMove", "OnAnimatorIK",
+            "OnAudioFilterRead", "OnApplicationFocus", "OnApplicationPause", "OnApplicationQuit",
+            "OnTransformChildrenChanged", "OnTransformParentChanged", "OnMouseDown", "OnMouseUp", "OnMouseEnter",
+            "OnMouseExit", "OnMouseOver", "OnMouseDrag", "OnMouseUpAsButton", "OnParticleCollision",
+            "OnJointBreak", "OnControllerColliderHit", "OnLevelWasLoaded"
+        };
+
+        private static readonly MethodInfo EnterHook = Hook(nameof(Enter));
+        private static readonly MethodInfo ExitHook = Hook(nameof(Exit));
         private static readonly object Gate = new object();
         private static readonly Dictionary<Assembly, TargetAssembly> Targets = new Dictionary<Assembly, TargetAssembly>();
         // Read lock-free by every timed call, including audio and worker threads.
         private static readonly ConcurrentDictionary<MethodBase, int> Methods = new ConcurrentDictionary<MethodBase, int>();
-        private static readonly Dictionary<int, MethodBase> MethodsById = new Dictionary<int, MethodBase>();
         private static Harmony harmony;
-        private static bool ready;
+        private static bool subscribed;
+        private static volatile bool armed;
+        private static bool deep;
+        private static string[] selection = Array.Empty<string>();
         [ThreadStatic] private static bool installing;
 
-        internal static void Initialize()
+        internal static bool Deep => deep;
+
+        // Each Harmony patch rebuilds a method and can take several milliseconds, so installing or removing
+        // hundreds of hooks at once stalls the game. Hook changes wait here and Step runs them a few per frame.
+        private static readonly Queue<Action> Work = new Queue<Action>();
+        private static long workStarted;
+
+        internal static int Pending
         {
-            if (ready) return;
-            harmony = new Harmony(EarlyProfiler.PluginGuid + ".runtime");
+            get { lock (Gate) return Work.Count; }
+        }
+
+        internal static bool Removing => !armed && Pending > 0;
+
+        // mods is a comma-separated list of plugin GUIDs or names; empty selects every loaded mod. Only the
+        // Harmony observer is installed here; the timing hooks are queued for Step.
+        internal static void Arm(bool methodDetail, string mods)
+        {
+            if (armed) return;
+            deep = methodDetail;
+            selection = (mods ?? "").Split(',').Select(value => value.Trim()).Where(value => value.Length != 0).ToArray();
+            if (harmony == null) harmony = new Harmony(EarlyProfiler.PluginGuid + ".runtime");
+            workStarted = Stopwatch.GetTimestamp();
             InstallHarmonyObserver();
-            AppDomain.CurrentDomain.AssemblyLoad += AssemblyLoaded;
-            ready = true;
+            if (!subscribed)
+            {
+                AppDomain.CurrentDomain.AssemblyLoad += AssemblyLoaded;
+                subscribed = true;
+            }
+            armed = true;
+            QueueCalibrationHook();
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) Inspect(assembly);
+            HookExistingHarmonyCallbacks(null);
+        }
+
+        // An empty method hooked exactly like a mod's, and an unhooked twin. Its recorded time per call is the
+        // hook's share inside every timed call; the loop difference is what a hook adds to each call. The
+        // calibration plugin is not a Target, so it never appears in coverage, and its counters are reset
+        // before the capture begins.
+        private const string CalibrationName = "Profiler calibration";
+        private static TargetAssembly calibration;
+        private static MethodInfo calibrationMethod;
+
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void CalibrationTarget() { }
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void CalibrationTwin() { }
+
+        private static void QueueCalibrationHook()
+        {
+            calibrationMethod = Hook(nameof(CalibrationTarget));
+            const string guid = EarlyProfiler.PluginGuid + ".calibration";
+            int plugin = RuntimeBridge.Store.RegisterPlugin(guid, CalibrationName);
+            if (plugin < 0) return;
+            calibration = new TargetAssembly { Name = CalibrationName, Guid = guid, PluginId = plugin };
+            TargetAssembly target = calibration;
+            Enqueue(() => EnsureInstrumented(calibrationMethod, target));
+        }
+
+        // Runs on the main thread with capturing on and nothing else in progress. Each figure is the best of
+        // several rounds, so an interruption during one round does not inflate it.
+        internal static HookCost Calibrate(ProfilerAccumulator store)
+        {
+            if (calibrationMethod == null || !Methods.TryGetValue(calibrationMethod, out int id)) return default;
+            const int calls = 20_000;
+            const int rounds = 5;
+            double twin = double.MaxValue, timed = double.MaxValue, untimed = double.MaxValue, inner = double.MaxValue;
+            for (int round = 0; round < rounds; round++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < calls; i++) CalibrationTwin();
+                twin = Math.Min(twin, (Stopwatch.GetTimestamp() - start) / (double)calls);
+
+                store.SetSamplingMask(id, 0);
+                long recorded = store.MainThreadTicks(id);
+                start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < calls; i++) CalibrationTarget();
+                timed = Math.Min(timed, (Stopwatch.GetTimestamp() - start) / (double)calls);
+                inner = Math.Min(inner, (store.MainThreadTicks(id) - recorded) / (double)calls);
+
+                store.SetSamplingMask(id, (1 << 30) - 1);
+                start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < calls; i++) CalibrationTarget();
+                untimed = Math.Min(untimed, (Stopwatch.GetTimestamp() - start) / (double)calls);
+            }
+            store.SetSamplingMask(id, 0);
+            return new HookCost(inner, timed - twin, untimed - twin);
+        }
+
+        // Runs queued hook changes until the budget is spent, always at least one. Returns how many remain.
+        internal static int Step(long budgetTicks)
+        {
+            long started = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                Action next;
+                lock (Gate)
+                {
+                    if (Work.Count == 0) break;
+                    next = Work.Dequeue();
+                }
+                try { next(); }
+                catch (Exception error)
+                {
+                    EarlyProfiler.Log?.LogWarning("Timing hook change failed: " + error.GetBaseException().Message);
+                }
+                if (Stopwatch.GetTimestamp() - started >= budgetTicks) break;
+            }
+            int left = Pending;
+            if (left == 0 && workStarted != 0)
+            {
+                string seconds = ((Stopwatch.GetTimestamp() - workStarted) / (double)Stopwatch.Frequency)
+                    .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                workStarted = 0;
+                if (armed)
+                {
+                    int hooks, targets;
+                    lock (Gate)
+                    {
+                        hooks = Targets.Values.Sum(target => target.Patched);
+                        targets = Targets.Count;
+                    }
+                    EarlyProfiler.Log?.LogInfo("Timing " + hooks + " methods in " + targets + " mod" +
+                        (targets == 1 ? "" : "s") + " (" + (deep ? "deep" : "boundary") + " detail). Installing took " +
+                        seconds + " s.");
+                }
+                else EarlyProfiler.Log?.LogInfo("Timing hooks removed over " + seconds + " s.");
+            }
+            return left;
+        }
+
+        // Stops hooking at once and queues removal of every hook for Step.
+        internal static void Disarm()
+        {
+            if (!armed) return;
+            armed = false;
+            workStarted = Stopwatch.GetTimestamp();
+            MethodBase[] patched;
+            lock (Gate)
+            {
+                Work.Clear();
+                Targets.Clear();
+                Methods.Clear();
+            }
+            try { patched = harmony.GetPatchedMethods().ToArray(); }
+            catch (Exception error)
+            {
+                EarlyProfiler.Log?.LogWarning("Could not list timing hooks to remove: " + error.GetBaseException().Message);
+                return;
+            }
+            foreach (MethodBase method in patched)
+            {
+                // The observer goes first, so nothing new is hooked while the rest are removed.
+                if (method.DeclaringType == typeof(Harmony)) Unpatch(method);
+                else lock (Gate) Work.Enqueue(() => Unpatch(method));
+            }
+        }
+
+        private static void Unpatch(MethodBase method)
+        {
+            installing = true;
+            try { harmony.Unpatch(method, HarmonyPatchType.All, harmony.Id); }
+            finally { installing = false; }
+        }
+
+        private static void Enqueue(Action action)
+        {
+            lock (Gate) Work.Enqueue(action);
+        }
+
+        internal static void QueueCapturePatch(MethodInfo method, HarmonyMethod prefix, HarmonyMethod postfix,
+            HarmonyMethod finalizer, Action<string> installed)
+        {
+            Enqueue(() =>
+            {
+                installing = true;
+                try
+                {
+                    harmony.Patch(method, prefix: prefix, postfix: postfix, finalizer: finalizer);
+                    installed(method.Name);
+                }
+                finally { installing = false; }
+            });
+        }
+
+        internal static bool IsSelected(string guid, string name) =>
+            selection.Length == 0 || selection.Any(wanted =>
+                string.Equals(wanted, guid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(wanted, name, StringComparison.OrdinalIgnoreCase));
+
+        private static string TimingStatus(TargetAssembly target) =>
+            RuntimeBridge.Store.MainThreadCalls(target.PluginId) > 0 ? "timed" :
+            target.Methods.Count == 0 ? "no timing hooks installed" : "no timed calls";
+
+        internal static string[] UntimedPlugins()
+        {
+            lock (Gate)
+                return Targets.Values.Where(target => RuntimeBridge.Store.MainThreadCalls(target.PluginId) == 0)
+                    .Select(target => target.Name + ": " + TimingStatus(target))
+                    .Distinct().OrderBy(row => row).ToArray();
         }
 
         internal static IEnumerable<string> PluginNames()
         {
-            lock (Gate) return Targets.Values.Select(value => value.Mod.Name).Distinct().OrderBy(name => name).ToArray();
+            lock (Gate) return Targets.Values.Select(value => value.Name).Distinct().OrderBy(name => name).ToArray();
         }
 
         internal static string CoverageJson()
         {
-            TargetAssembly[] targets;
-            lock (Gate) targets = Targets.Values.OrderBy(value => value.Mod.Name).ToArray();
             var text = new StringBuilder("{\"type\":\"coverage\",\"plugins\":[");
-            for (int i = 0; i < targets.Length; i++)
+            lock (Gate)
             {
-                if (i != 0) text.Append(',');
-                TargetAssembly target = targets[i];
-                text.Append("{\"guid\":\"").Append(Escape(target.Mod.Guid))
-                    .Append("\",\"name\":\"").Append(Escape(target.Mod.Name))
-                    .Append("\",\"deep\":true")
-                    .Append(",\"patched\":").Append(target.Patched)
-                    .Append(",\"skipped\":").Append(target.Skipped)
-                    .Append(",\"methods\":[");
-                for (int method = 0; method < target.Methods.Count; method++)
+                bool comma = false;
+                foreach (TargetAssembly target in Targets.Values.OrderBy(value => value.Name))
                 {
-                    if (method != 0) text.Append(',');
-                    text.Append('\"').Append(Escape(target.Methods[method])).Append('\"');
+                    if (comma) text.Append(',');
+                    comma = true;
+                    text.Append("{\"guid\":\"").Append(Escape(target.Guid))
+                        .Append("\",\"name\":\"").Append(Escape(target.Name))
+                        .Append("\",\"deep\":").Append(deep ? "true" : "false")
+                        .Append(",\"main_thread_status\":\"").Append(TimingStatus(target)).Append('"')
+                        .Append(",\"patched\":").Append(target.Patched)
+                        .Append(",\"skipped\":").Append(target.Skipped)
+                        .Append(",\"methods\":[");
+                    for (int method = 0; method < target.Methods.Count; method++)
+                    {
+                        if (method != 0) text.Append(',');
+                        text.Append('\"').Append(Escape(target.Methods[method])).Append('\"');
+                    }
+                    text.Append("]}");
                 }
-                text.Append("]}");
             }
             return text.Append("]}").ToString();
         }
@@ -76,43 +291,40 @@ namespace SailwindModProfiler.Runtime
 
         private static void Inspect(Assembly assembly)
         {
-            if (assembly == null || assembly.IsDynamic || assembly == typeof(Instrumentation).Assembly) return;
+            if (!armed || assembly == null || assembly.IsDynamic || assembly == typeof(Instrumentation).Assembly) return;
+            if (!ReferencesBepInEx(assembly)) return;
             Type[] types = Types(assembly);
-            if (types.Length == 0) return;
-            PersonalMod mod = default;
-            bool selected = false;
+            BepInPlugin metadata = null;
             foreach (Type type in types)
             {
-                if (type == null) continue;
-                try
-                {
-                    var metadata = type.GetCustomAttributes(typeof(BepInPlugin), false).OfType<BepInPlugin>().FirstOrDefault();
-                    if (metadata != null && PersonalModCatalog.TryGet(metadata.GUID, out mod))
-                    {
-                        selected = true;
-                        break;
-                    }
-                }
+                try { metadata = type.GetCustomAttributes(typeof(BepInPlugin), false).OfType<BepInPlugin>().FirstOrDefault(); }
                 catch { }
+                if (metadata != null) break;
             }
-            if (!selected) return;
+            if (metadata == null || !Selected(metadata)) return;
 
             TargetAssembly target;
             lock (Gate)
             {
                 if (Targets.ContainsKey(assembly)) return;
+                int plugin = RuntimeBridge.Store.RegisterPlugin(metadata.GUID, metadata.Name ?? metadata.GUID);
+                if (plugin < 0)
+                {
+                    EarlyProfiler.Log?.LogWarning("Too many mods to track; " + metadata.Name + " is not timed.");
+                    return;
+                }
                 target = new TargetAssembly
                 {
                     Assembly = assembly,
-                    Mod = mod,
-                    PluginId = RuntimeBridge.Store.RegisterPlugin(mod.Guid, mod.Name)
+                    Guid = metadata.GUID,
+                    Name = metadata.Name ?? metadata.GUID,
+                    PluginId = plugin
                 };
                 Targets.Add(assembly, target);
             }
 
             foreach (Type type in types)
             {
-                if (type == null) continue;
                 MethodInfo[] methods;
                 try
                 {
@@ -124,21 +336,77 @@ namespace SailwindModProfiler.Runtime
                     target.Skipped++;
                     continue;
                 }
+                bool behaviour = IsBehaviour(type);
+                bool steps = typeof(IEnumerator).IsAssignableFrom(type) ||
+                    typeof(IAsyncStateMachine).IsAssignableFrom(type);
+                bool patchClass = Defined(type, typeof(HarmonyPatch));
                 foreach (MethodInfo method in methods)
                 {
-                    if (EnsureInstrumented(method, target)) target.Patched++;
-                    else target.Skipped++;
+                    bool entry = IsEntryPoint(method, behaviour, steps, patchClass);
+                    if (!deep && !entry) continue;
+                    // Deep skips tiny helpers such as property accessors: Mono inlines them into their callers,
+                    // which bypasses a hook anyway, and their time stays in the timed caller. This keeps an
+                    // all-mod Deep capture to a fraction of the hooks without losing any expensive call site.
+                    if (deep && !entry && ILSize(method) <= InlinableBytes &&
+                        (method.MethodImplementationFlags & MethodImplAttributes.NoInlining) == 0) continue;
+                    Enqueue(() =>
+                    {
+                        if (EnsureInstrumented(method, target)) target.Patched++;
+                        else target.Skipped++;
+                    });
                 }
             }
-            RefreshExistingHarmonyCallbacks(target);
-            EarlyProfiler.Log?.LogInfo("Profiling " + mod.Name + " with " + target.Patched +
-                " method hooks.");
         }
 
-        private static void RefreshExistingHarmonyCallbacks(TargetAssembly target)
+        private static bool Selected(BepInPlugin metadata) => IsSelected(metadata.GUID, metadata.Name);
+
+        private static bool IsEntryPoint(MethodInfo method, bool behaviour, bool steps, bool patchClass)
         {
-            MethodInfo refresh = typeof(Instrumentation).GetMethod(nameof(RefreshMarker),
-                BindingFlags.Static | BindingFlags.NonPublic);
+            if (steps && method.Name == "MoveNext") return true;
+            if (behaviour && UnityMessages.Contains(method.Name)) return true;
+            if (Defined(method, typeof(HarmonyPrefix)) || Defined(method, typeof(HarmonyPostfix)) ||
+                Defined(method, typeof(HarmonyFinalizer))) return true;
+            return (method.Name == "Prefix" || method.Name == "Postfix" || method.Name == "Finalizer") &&
+                (patchClass || Defined(method, typeof(HarmonyPatch)));
+        }
+
+        private static bool IsBehaviour(Type type)
+        {
+            try
+            {
+                for (Type parent = type.BaseType; parent != null; parent = parent.BaseType)
+                    if (parent.FullName == "UnityEngine.MonoBehaviour") return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool Defined(MemberInfo member, Type attribute)
+        {
+            try { return member.IsDefined(attribute, false); }
+            catch { return false; }
+        }
+
+        private static bool ReferencesBepInEx(Assembly assembly)
+        {
+            try
+            {
+                foreach (AssemblyName reference in assembly.GetReferencedAssemblies())
+                    if (reference.Name == "BepInEx") return true;
+            }
+            catch { }
+            return false;
+        }
+
+        // Mono inlines callees of up to 20 IL bytes by default. Such a callback may be compiled into an existing
+        // Harmony wrapper and bypass its hook, so that wrapper is rebuilt; any larger callback is reached by call.
+        private const int InlinableBytes = 32;
+
+        // Callbacks registered before their mod was hooked. Rebuilding a wrapper costs as much as a hook, so it
+        // is done only when an owned callback is small enough to have been inlined.
+        private static void HookExistingHarmonyCallbacks(TargetAssembly only)
+        {
+            MethodInfo refresh = Hook(nameof(RefreshMarker));
             MethodBase[] originals;
             try { originals = Harmony.GetAllPatchedMethods().ToArray(); }
             catch { return; }
@@ -148,30 +416,50 @@ namespace SailwindModProfiler.Runtime
                 try { patches = Harmony.GetPatchInfo(original); }
                 catch { continue; }
                 if (patches == null) continue;
-                MethodInfo[] callbacks = patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Finalizers)
-                    .Select(patch => patch.PatchMethod)
-                    .Where(method => method?.DeclaringType?.Assembly == target.Assembly)
-                    .ToArray();
-                bool owned = callbacks.Length != 0;
-                foreach (MethodInfo callback in callbacks) EnsureInstrumented(callback, target);
-                if (!owned) continue;
-                installing = true;
-                try { harmony.Patch(original, postfix: new HarmonyMethod(refresh)); }
-                catch (Exception error)
+                var owned = new List<KeyValuePair<MethodInfo, TargetAssembly>>();
+                foreach (Patch patch in patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Finalizers))
                 {
-                    EarlyProfiler.Log?.LogWarning("Could not refresh existing Harmony wrapper for " + original +
-                        ": " + error.GetBaseException().Message);
+                    MethodInfo callback = patch.PatchMethod;
+                    Assembly assembly = callback?.DeclaringType?.Assembly;
+                    if (assembly == null) continue;
+                    TargetAssembly target;
+                    lock (Gate) Targets.TryGetValue(assembly, out target);
+                    if (target == null || only != null && target != only) continue;
+                    owned.Add(new KeyValuePair<MethodInfo, TargetAssembly>(callback, target));
                 }
-                finally { installing = false; }
+                if (owned.Count == 0) continue;
+                Enqueue(() =>
+                {
+                    bool rebuild = false;
+                    foreach (var callback in owned)
+                    {
+                        if (EnsureInstrumented(callback.Key, callback.Value)) callback.Value.Patched++;
+                        rebuild |= ILSize(callback.Key) <= InlinableBytes;
+                    }
+                    if (!rebuild) return;
+                    installing = true;
+                    try { harmony.Patch(original, postfix: new HarmonyMethod(refresh)); }
+                    catch (Exception error)
+                    {
+                        EarlyProfiler.Log?.LogWarning("Could not refresh existing Harmony wrapper for " + original +
+                            ": " + error.GetBaseException().Message);
+                    }
+                    finally { installing = false; }
+                });
             }
+        }
+
+        private static int ILSize(MethodInfo method)
+        {
+            try { return method.GetMethodBody()?.GetILAsByteArray()?.Length ?? int.MaxValue; }
+            catch { return int.MaxValue; }
         }
 
         private static void RefreshMarker() { }
 
         private static void InstallHarmonyObserver()
         {
-            MethodInfo observer = typeof(Instrumentation).GetMethod(nameof(ObserveHarmonyPatch),
-                BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo observer = Hook(nameof(ObserveHarmonyPatch));
             installing = true;
             try
             {
@@ -209,57 +497,23 @@ namespace SailwindModProfiler.Runtime
             {
                 if (Methods.ContainsKey(method)) return false;
                 id = RuntimeBridge.Store.RegisterMethod(target.PluginId, signature);
+                if (id < 0) return false;
                 Methods[method] = id;
-                MethodsById[id] = method;
             }
 
-            MethodInfo enter = typeof(Instrumentation).GetMethod(nameof(Enter), BindingFlags.Static | BindingFlags.NonPublic);
-            MethodInfo exit = typeof(Instrumentation).GetMethod(nameof(Exit), BindingFlags.Static | BindingFlags.NonPublic);
             installing = true;
             try
             {
-                harmony.Patch(method, prefix: new HarmonyMethod(enter), finalizer: new HarmonyMethod(exit));
+                harmony.Patch(method, prefix: new HarmonyMethod(EnterHook), finalizer: new HarmonyMethod(ExitHook));
                 lock (Gate) target.Methods.Add(signature);
                 return true;
             }
             catch (Exception error)
             {
-                lock (Gate)
-                {
-                    Methods.TryRemove(method, out _);
-                    MethodsById.Remove(id);
-                }
+                lock (Gate) Methods.TryRemove(method, out _);
                 EarlyProfiler.Log?.LogWarning("Could not profile " + signature + ": " +
                     error.GetBaseException().Message);
                 return false;
-            }
-            finally { installing = false; }
-        }
-
-        // Returns the signature when the timing hooks were removed, or null. A failure is logged once and not
-        // retried; if only the Exit finalizer remains it receives inactive tokens and records nothing.
-        internal static string Unhook(int id)
-        {
-            MethodBase method;
-            lock (Gate)
-            {
-                MethodsById.TryGetValue(id, out method);
-                MethodsById.Remove(id);
-            }
-            if (method == null) return null;
-            string signature = Signature((MethodInfo)method);
-            installing = true;
-            try
-            {
-                harmony.Unpatch(method, typeof(Instrumentation).GetMethod(nameof(Enter), BindingFlags.Static | BindingFlags.NonPublic));
-                harmony.Unpatch(method, typeof(Instrumentation).GetMethod(nameof(Exit), BindingFlags.Static | BindingFlags.NonPublic));
-                return signature;
-            }
-            catch (Exception error)
-            {
-                EarlyProfiler.Log?.LogWarning("Could not unhook " + signature + ": " +
-                    error.GetBaseException().Message);
-                return null;
             }
             finally { installing = false; }
         }
@@ -272,16 +526,17 @@ namespace SailwindModProfiler.Runtime
                 return;
             }
             bool main = Thread.CurrentThread.ManagedThreadId == RuntimeBridge.MainThreadId;
-            __state = RuntimeBridge.Store.Enter(id, Stopwatch.GetTimestamp(), main);
+            __state = RuntimeBridge.Store.Enter(id, main);
         }
 
-        private static Exception Exit(MethodBase __originalMethod, ScopeToken __state, Exception __exception)
+        private static Exception Exit(ScopeToken __state, Exception __exception)
         {
-            if (!__state.Active) return __exception;
-            int frame = __state.MainThread ? RuntimeBridge.CurrentFrame : -1;
-            RuntimeBridge.Store.Exit(__state, Stopwatch.GetTimestamp(), frame);
+            if (__state.Active) RuntimeBridge.Store.Exit(__state, Stopwatch.GetTimestamp());
             return __exception;
         }
+
+        private static MethodInfo Hook(string name) =>
+            typeof(Instrumentation).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
 
         private static Type[] Types(Assembly assembly)
         {

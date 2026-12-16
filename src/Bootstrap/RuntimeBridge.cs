@@ -8,54 +8,100 @@ namespace SailwindModProfiler.Runtime
     {
         private static readonly ProfilerAccumulator Accumulator = new ProfilerAccumulator();
         private static volatile bool available;
-        private static volatile bool armed;
         private static volatile bool capturing;
         private static string problem;
         private static int mainThreadId;
-        private static int currentFrame = -1;
 
         public static bool Available => available;
-        public static bool Armed => armed;
         public static bool Capturing => capturing;
         public static string Problem => problem;
         public static long Frequency => Stopwatch.Frequency;
 
         internal static ProfilerAccumulator Store => Accumulator;
         internal static int MainThreadId => mainThreadId;
-        internal static int CurrentFrame => currentFrame;
 
-        internal static void Initialize(bool shouldArm, bool captureStartup)
+        internal static void Initialize()
         {
             mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
-            armed = shouldArm;
-            capturing = shouldArm && captureStartup;
-            Accumulator.SetCapturing(capturing);
             available = true;
-        }
-
-        internal static void Disable(string reason)
-        {
-            problem = reason;
-            available = false;
-            armed = false;
-            capturing = false;
-            Accumulator.SetCapturing(false);
         }
 
         public static void SetMainThread(int managedThreadId) => mainThreadId = managedThreadId;
 
-        public static void BeginFrame(int frame)
+        // True between StartCapture and the moment the queued timing hooks are all in place.
+        public static bool Preparing => preparing;
+        public static int PendingHooks => Instrumentation.Pending;
+        public static bool RemovingHooks => Instrumentation.Removing;
+        private static volatile bool preparing;
+
+        // Queues the timing hooks; measuring starts once StepHooks has installed them all. mods is a
+        // comma-separated list of plugin GUIDs or names; empty selects every loaded mod.
+        public static void StartCapture(bool methodDetail, string mods)
         {
-            currentFrame = frame;
+            if (!available || capturing || preparing) return;
+            if (Instrumentation.Removing)
+            {
+                problem = "hooks from the last capture are still being removed";
+                return;
+            }
+            problem = null;
+            try { Instrumentation.Arm(methodDetail, mods); }
+            catch (Exception error)
+            {
+                Instrumentation.Disarm();
+                problem = "could not install timing hooks: " + error.GetBaseException().Message;
+                return;
+            }
+            preparing = true;
         }
 
-        public static void StartCapture()
+        // Call on the main thread once per frame while PendingHooks is above zero.
+        public static int StepHooks(long budgetTicks)
         {
-            if (!available || !armed) return;
+            int left = Instrumentation.Step(budgetTicks);
+            if (left == 0 && preparing)
+            {
+                preparing = false;
+                // Calibration works from differences, so it can run before the session is reset.
+                capturing = true;
+                Accumulator.SetCapturing(true);
+                HookCost cost = Instrumentation.Calibrate(Accumulator);
+                Accumulator.SetHookCost(cost);
+                Accumulator.ResetSession();
+                Accumulator.SetCapturing(true);
+                if (cost.Measured)
+                    EarlyProfiler.Log?.LogInfo(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "Each timing hook costs at least {0:0} ns per timed call and {1:0} ns per call the sampler " +
+                        "skips; {2:0} ns of each timed call's recorded time is the hook's own.",
+                        Nanoseconds(cost.Timed), Nanoseconds(cost.Untimed), Nanoseconds(cost.Inner)));
+                else
+                    EarlyProfiler.Log?.LogWarning("Could not measure the timing hooks' cost; mod times in this " +
+                        "capture include the hooks' own overhead.");
+            }
+            return left;
+        }
+
+        internal static double Nanoseconds(double ticks) => ticks * 1e9 / Stopwatch.Frequency;
+
+        // Records frame times and the game phase only, with no timing hooks, so the measurement itself is the
+        // same whatever mods are loaded. Used to compare runs with a mod on and off.
+        public static void StartFrameCapture()
+        {
+            if (!available || capturing || preparing) return;
+            if (Instrumentation.Removing)
+            {
+                problem = "hooks from the last capture are still being removed";
+                return;
+            }
+            problem = null;
+            Accumulator.SetHookCost(default);
             Accumulator.ResetSession();
             capturing = true;
             Accumulator.SetCapturing(true);
         }
+
+        public static void RecordGamePhase(long startTimestamp) =>
+            Accumulator.RecordGamePhase(Stopwatch.GetTimestamp() - startTimestamp);
 
         public static void StopCapture()
         {
@@ -63,48 +109,34 @@ namespace SailwindModProfiler.Runtime
             Accumulator.SetCapturing(false);
         }
 
-        public static string DrainFrameJson(int frame)
+        // Stops a capture that is still preparing, or queues removal after the reports are written: coverage
+        // is forgotten along with the hooks.
+        public static void ReleaseHooks()
         {
-            FrameCapture capture = Accumulator.DrainFrame(frame);
-            return CaptureJson.HasData(capture) ? CaptureJson.Frame(capture, Stopwatch.Frequency) : null;
+            preparing = false;
+            StopCapture();
+            Instrumentation.Disarm();
         }
 
-        public static string DrainFrameJson(int frame, double frameMilliseconds, long monoUsedBytes,
-            int generationZeroCollections)
-        {
-            FrameCapture capture = Accumulator.DrainFrame(frame);
-            return CaptureJson.HasData(capture)
-                ? CaptureJson.Frame(capture, Stopwatch.Frequency, frameMilliseconds, monoUsedBytes,
-                    generationZeroCollections)
-                : null;
-        }
+        public static void EndFrame(int frame, int generationZeroCollections) =>
+            Accumulator.EndFrame(Stopwatch.GetTimestamp(), frame, generationZeroCollections);
 
-        public static string SessionSummaryJson() =>
-            CaptureJson.Summary(Accumulator.SnapshotSession(), Accumulator.SnapshotBackground(), Stopwatch.Frequency);
+        public static string SessionSummaryJson() => CaptureJson.Summary(Accumulator.SnapshotSession(),
+            Accumulator.SnapshotBackground(), Accumulator.SnapshotFrames(), Stopwatch.Frequency);
 
         public static string HotspotsJson() =>
             CaptureJson.Hotspots(Accumulator.SnapshotSession(), Accumulator.SnapshotBackground(), Stopwatch.Frequency);
 
-        // Above any per-frame or per-event rate in the profiled mods (about 6,000/s at most), below any per-sample
-        // audio helper (one mono 22 kHz stream is 22,050/s).
-        internal const double UnhookCallsPerSecond = 20000;
+        public static string SlowFramesJson() =>
+            CaptureJson.SlowFrames(Accumulator.SnapshotSession(), Accumulator.SnapshotFrames(), Stopwatch.Frequency);
 
-        public static string[] UnhookHighFrequencyMethods() => UnhookHighFrequencyMethods(Stopwatch.GetTimestamp());
+        public static string ReportText() => CaptureReport.Text(Accumulator.SnapshotSession(),
+            Accumulator.SnapshotBackground(), Accumulator.SnapshotFrames(), Stopwatch.Frequency,
+            Instrumentation.UntimedPlugins());
 
-        internal static string[] UnhookHighFrequencyMethods(long now)
-        {
-            int[] methods = Accumulator.TakeHighFrequency(now, Stopwatch.Frequency, UnhookCallsPerSecond);
-            if (methods.Length == 0) return Array.Empty<string>();
-            var removed = new System.Collections.Generic.List<string>();
-            foreach (int method in methods)
-            {
-                string signature = Instrumentation.Unhook(method);
-                if (signature == null) continue;
-                Accumulator.MarkUnhooked(method);
-                removed.Add(signature);
-            }
-            return removed.ToArray();
-        }
+        public static void UpdateSampling() => UpdateSampling(Stopwatch.GetTimestamp());
+
+        internal static void UpdateSampling(long now) => Accumulator.UpdateSampling(now, Stopwatch.Frequency);
 
         public static string CoverageJson() => Instrumentation.CoverageJson();
 

@@ -12,4 +12,4 @@ Run the offline checks and create a fresh local package with:
 .\Test.ps1 -ReferenceDir '<BepInEx reference directory>' -GameManagedDir '<Sailwind managed reference directory>'
 ```
 
-The checks cover ownership selection, nested timing accounting, culture-invariant JSON, declarative and runtime Harmony callbacks registered before or after the profiler loads, exclusion of modified third-party mods, assembly dependency boundaries, the extracted package layout and preservation of every runtime file through the current Mod Synchronizer importer. They do not establish that the profiler loads correctly in Sailwind or quantify its gameplay overhead.
+The checks cover mod selection, hooks existing only during a capture, boundary and deep detail, nested timing and per-frame accounting, culture-invariant JSON, declarative and runtime Harmony callbacks registered before or after the profiler loads, assembly dependency boundaries, the extracted package layout and preservation of every runtime file through the current Mod Synchronizer importer. They do not establish that the profiler loads correctly in Sailwind or quantify its gameplay overhead.

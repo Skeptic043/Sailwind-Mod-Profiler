@@ -38,6 +38,13 @@ public static class SampleHelper
     public static void Run() => Calls++;
 }
 
+public static class TinyHelper
+{
+    public static int Calls;
+
+    public static void Run() => Calls++;
+}
+
 public static class HiddenHelper
 {
     public static int Calls;

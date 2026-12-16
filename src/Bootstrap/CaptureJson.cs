@@ -7,60 +7,53 @@ namespace SailwindModProfiler.Runtime
 {
     internal static class CaptureJson
     {
-        internal static bool HasData(FrameCapture frame)
-        {
-            if (frame.OwnedTicks != 0) return true;
-            for (int i = 0; i < frame.Methods.Length; i++)
-                if (frame.Methods[i].Calls != 0) return true;
-            return false;
-        }
-
-        internal static string Frame(FrameCapture frame, long frequency)
-            => Frame(frame, frequency, double.NaN, -1, -1);
-
-        internal static string Frame(FrameCapture frame, long frequency, double frameMilliseconds,
-            long monoUsedBytes, int generationZeroCollections)
-        {
-            var json = new StringBuilder(256);
-            json.Append("{\"type\":\"frame\",\"frame\":").Append(frame.Frame)
-                .Append(",\"owned_ms\":").Append(Milliseconds(frame.OwnedTicks, frequency));
-            if (!double.IsNaN(frameMilliseconds))
-                json.Append(",\"frame_ms\":").Append(frameMilliseconds.ToString("0.######", CultureInfo.InvariantCulture));
-            if (monoUsedBytes >= 0) json.Append(",\"mono_used_bytes\":").Append(monoUsedBytes);
-            if (generationZeroCollections >= 0) json.Append(",\"gc0\":").Append(generationZeroCollections);
-            AppendMetrics(json, frame, frequency);
-            return json.Append('}').ToString();
-        }
-
         // Main-thread totals are frame cost. Background totals are wall time on audio and worker threads,
         // so a long-running loop reports its whole lifetime there.
-        internal static string Summary(FrameCapture main, FrameCapture background, long frequency)
+        internal static string Summary(CaptureSnapshot main, CaptureSnapshot background, FrameStats frames,
+            long frequency)
         {
             var json = new StringBuilder(1024);
-            json.Append("{\"type\":\"summary\",\"frame\":-1,\"thread\":\"main\",\"owned_ms\":")
-                .Append(Milliseconds(main.OwnedTicks, frequency));
-            AppendMetrics(json, main, frequency);
+            json.Append("{\"type\":\"summary\",\"thread\":\"main\",\"owned_ms\":")
+                .Append(Milliseconds(main.OwnedTicks, frequency))
+                .Append(",\"frames\":").Append(frames.Frames)
+                .Append(",\"frame_ms\":{\"total\":").Append(Milliseconds(frames.TotalTicks, frequency))
+                .Append(",\"average\":").Append(Milliseconds(frames.TotalTicks, frequency, Math.Max(1, frames.Frames)))
+                .Append(",\"p50\":").Append(Milliseconds(frames.Percentile(0.5), frequency))
+                .Append(",\"p95\":").Append(Milliseconds(frames.Percentile(0.95), frequency))
+                .Append(",\"p99\":").Append(Milliseconds(frames.Percentile(0.99), frequency))
+                .Append(",\"max\":").Append(Milliseconds(frames.MaximumTicks, frequency))
+                .Append("}");
+            AppendDurations(json, "game_phase_ms", frames.GamePhase, frequency);
+            json.Append(",\"owned_in_frames_ms\":").Append(Milliseconds(frames.OwnedTicks, frequency))
+                .Append(",\"net_owned_ms_per_frame\":").Append(Milliseconds(frames.NetOwnedTicks(), frequency,
+                    Math.Max(1, frames.Frames)))
+                .Append(",\"gc0\":").Append(frames.Collections);
+            if (main.Cost.Measured)
+                json.Append(",\"hook_cost_ns\":{\"inner\":").Append(Number(main.Cost.Inner * 1e9 / frequency))
+                    .Append(",\"timed\":").Append(Number(main.Cost.Timed * 1e9 / frequency))
+                    .Append(",\"untimed\":").Append(Number(main.Cost.Untimed * 1e9 / frequency)).Append('}');
+            AppendMetrics(json, main, frequency, frames);
             json.Append(",\"background\":{\"owned_ms\":").Append(Milliseconds(background.OwnedTicks, frequency));
-            AppendMetrics(json, background, frequency);
-            json.Append("},\"unhooked\":[");
-            bool comma = false;
-            for (int i = 0; i < main.Methods.Length; i++)
-            {
-                if (!main.Unhooked[i]) continue;
-                if (comma) json.Append(',');
-                comma = true;
-                json.Append("{\"plugin\":\"").Append(Escape(main.PluginNames[main.MethodPlugins[i]]))
-                    .Append("\",\"method\":\"").Append(Escape(main.MethodNames[i]))
-                    .Append("\",\"calls_before_unhook\":").Append(main.Methods[i].Calls + background.Methods[i].Calls)
-                    .Append('}');
-            }
-            return json.Append("]}").ToString();
+            AppendMetrics(json, background, frequency, null);
+            return json.Append("},\"scope_totals\":\"Plain times are observed. estimated_ms adds calls the sampler " +
+                "skipped. net_* fields add those and remove the timing hooks' measured share.\"}").ToString();
         }
 
-        internal static string Hotspots(FrameCapture main, FrameCapture background, long frequency, int limit = 50)
+        private static void AppendDurations(StringBuilder json, string name, Durations durations, long frequency)
+        {
+            if (durations == null || durations.Count == 0) return;
+            json.Append(",\"").Append(name).Append("\":{\"frames\":").Append(durations.Count)
+                .Append(",\"average\":").Append(Milliseconds(durations.TotalTicks, frequency, durations.Count))
+                .Append(",\"p50\":").Append(Milliseconds(durations.Percentile(0.5), frequency))
+                .Append(",\"p95\":").Append(Milliseconds(durations.Percentile(0.95), frequency))
+                .Append(",\"p99\":").Append(Milliseconds(durations.Percentile(0.99), frequency))
+                .Append(",\"max\":").Append(Milliseconds(durations.MaximumTicks, frequency)).Append('}');
+        }
+
+        internal static string Hotspots(CaptureSnapshot main, CaptureSnapshot background, long frequency, int limit = 50)
         {
             var json = new StringBuilder(512);
-            json.Append("{\"type\":\"hotspots\",\"method_detail\":true,\"ranking\":\"inclusive_time\",\"thread\":\"main\",\"by_total\":[");
+            json.Append("{\"type\":\"hotspots\",\"ranking\":\"inclusive_time\",\"thread\":\"main\",\"by_total\":[");
             AppendMethods(json, main, Rank(main, false, limit), frequency);
             json.Append("],\"by_max_call\":[");
             AppendMethods(json, main, Rank(main, true, Math.Min(limit, 25)), frequency);
@@ -69,74 +62,138 @@ namespace SailwindModProfiler.Runtime
             return json.Append("]}").ToString();
         }
 
-        private static int[] Rank(FrameCapture capture, bool byMaximum, int limit)
+        // The slowest frames of the capture, slowest first, each with the measured mod work inside it.
+        internal static string SlowFrames(CaptureSnapshot main, FrameStats frames, long frequency)
+        {
+            var json = new StringBuilder(1024);
+            json.Append("{\"type\":\"slow_frames\",\"frames\":[");
+            for (int i = 0; i < frames.Slowest.Length; i++)
+            {
+                SlowFrame frame = frames.Slowest[i];
+                if (i != 0) json.Append(',');
+                json.Append("{\"frame\":").Append(frame.Frame)
+                    .Append(",\"frame_ms\":").Append(Milliseconds(frame.Ticks, frequency))
+                    .Append(",\"owned_ms\":").Append(Milliseconds(frame.OwnedTicks, frequency))
+                    .Append(",\"gc0\":").Append(frame.Collections)
+                    .Append(",\"plugins\":[");
+                for (int plugin = 0; plugin < frame.Plugins.Length; plugin++)
+                {
+                    if (plugin != 0) json.Append(',');
+                    json.Append("{\"name\":\"").Append(Escape(main.PluginNames[frame.Plugins[plugin]]))
+                        .Append("\",\"ms\":").Append(Milliseconds(frame.PluginTicks[plugin], frequency)).Append('}');
+                }
+                json.Append("],\"methods\":[");
+                for (int method = 0; method < frame.Methods.Length; method++)
+                {
+                    if (method != 0) json.Append(',');
+                    json.Append("{\"name\":\"").Append(Escape(main.MethodNames[frame.Methods[method]]))
+                        .Append("\",\"ms\":").Append(Milliseconds(frame.MethodTicks[method], frequency)).Append('}');
+                }
+                json.Append("]}");
+            }
+            return json.Append("]}").ToString();
+        }
+
+        internal static int[] Rank(CaptureSnapshot capture, bool byMaximum, int limit)
         {
             var measured = Enumerable.Range(0, capture.Methods.Length)
-                .Where(index => capture.Methods[index].Calls > 0 && !capture.Unhooked[index]);
+                .Where(index => capture.Methods[index].Calls > 0);
             return (byMaximum
                     ? measured.OrderByDescending(index => capture.Methods[index].Maximum)
                         .ThenByDescending(index => capture.Methods[index].Ticks)
-                    : measured.OrderByDescending(index => capture.Methods[index].Ticks)
+                    : measured.OrderByDescending(index => capture.NetTicks(index))
                         .ThenByDescending(index => capture.Methods[index].Maximum))
                 .Take(limit)
                 .ToArray();
         }
 
-        private static void AppendMetrics(StringBuilder json, FrameCapture frame, long frequency)
+        private static void AppendMetrics(StringBuilder json, CaptureSnapshot capture, long frequency, FrameStats frames)
         {
             json.Append(",\"plugins\":[");
             bool comma = false;
-            for (int i = 0; i < frame.Plugins.Length; i++)
+            for (int i = 0; i < capture.Plugins.Length; i++)
             {
-                MetricSnapshot metric = frame.Plugins[i];
-                if (metric.Calls == 0) continue;
+                MetricSnapshot metric = capture.Plugins[i];
+                int sampledMethods = capture.SampledMethodsByPlugin[i];
+                if (metric.Calls == 0 && sampledMethods == 0) continue;
                 if (comma) json.Append(',');
                 comma = true;
-                json.Append("{\"guid\":\"").Append(Escape(frame.PluginGuids[i]))
-                    .Append("\",\"name\":\"").Append(Escape(frame.PluginNames[i]))
+                json.Append("{\"guid\":\"").Append(Escape(capture.PluginGuids[i]))
+                    .Append("\",\"name\":\"").Append(Escape(capture.PluginNames[i]))
                     .Append("\",\"calls\":").Append(metric.Calls)
                     .Append(",\"ms\":").Append(Milliseconds(metric.Ticks, frequency))
-                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency)).Append('}');
+                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency))
+                    .Append(",\"sampled_methods\":").Append(sampledMethods);
+                if (frames != null && i < frames.PluginTicks.Length)
+                    json.Append(",\"in_frames_ms\":").Append(Milliseconds(frames.PluginTicks[i], frequency))
+                        .Append(",\"ms_per_frame\":").Append(Milliseconds(frames.PluginTicks[i], frequency,
+                            Math.Max(1, frames.Frames)))
+                        .Append(",\"net_ms_per_frame\":").Append(Milliseconds(frames.NetPluginTicks(i),
+                            frequency, Math.Max(1, frames.Frames)))
+                        .Append(",\"calls_per_frame\":").Append(Number(frames.PluginInvocations[i] /
+                            (double)Math.Max(1, frames.Frames)))
+                        .Append(",\"worst_timed_frame_ms\":").Append(Milliseconds(frames.PluginWorstTicks[i], frequency))
+                        .Append(",\"active_frames\":").Append(frames.PluginFrames[i]);
+                json.Append('}');
             }
             json.Append("],\"methods\":[");
             comma = false;
-            for (int i = 0; i < frame.Methods.Length; i++)
+            for (int i = 0; i < capture.Methods.Length; i++)
             {
-                MetricSnapshot metric = frame.Methods[i];
-                if (metric.Calls == 0 || frame.Unhooked[i]) continue;
+                MetricSnapshot metric = capture.Methods[i];
+                if (metric.Invocations == 0) continue;
                 if (comma) json.Append(',');
                 comma = true;
-                json.Append("{\"name\":\"").Append(Escape(frame.MethodNames[i]))
+                json.Append("{\"name\":\"").Append(Escape(capture.MethodNames[i]))
+                    .Append("\",\"guid\":\"").Append(Escape(capture.PluginGuids[capture.MethodPlugins[i]]))
                     .Append("\",\"calls\":").Append(metric.Calls)
                     .Append(",\"ms\":").Append(Milliseconds(metric.Ticks, frequency))
-                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency)).Append('}');
+                    .Append(",\"net_ms\":").Append(Milliseconds(capture.NetTicks(i), frequency))
+                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency));
+                AppendSampling(json, metric, frequency);
+                json.Append('}');
             }
             json.Append(']');
         }
 
-        private static void AppendMethods(StringBuilder json, FrameCapture frame, int[] methods, long frequency)
+        private static void AppendMethods(StringBuilder json, CaptureSnapshot capture, int[] methods, long frequency)
         {
             for (int position = 0; position < methods.Length; position++)
             {
                 if (position != 0) json.Append(',');
                 int index = methods[position];
-                int plugin = frame.MethodPlugins[index];
-                MetricSnapshot metric = frame.Methods[index];
-                json.Append("{\"guid\":\"").Append(Escape(frame.PluginGuids[plugin]))
-                    .Append("\",\"plugin\":\"").Append(Escape(frame.PluginNames[plugin]))
-                    .Append("\",\"method\":\"").Append(Escape(frame.MethodNames[index]))
+                int plugin = capture.MethodPlugins[index];
+                MetricSnapshot metric = capture.Methods[index];
+                json.Append("{\"guid\":\"").Append(Escape(capture.PluginGuids[plugin]))
+                    .Append("\",\"plugin\":\"").Append(Escape(capture.PluginNames[plugin]))
+                    .Append("\",\"method\":\"").Append(Escape(capture.MethodNames[index]))
                     .Append("\",\"calls\":").Append(metric.Calls)
                     .Append(",\"total_ms\":").Append(Milliseconds(metric.Ticks, frequency))
-                    .Append(",\"average_us\":").Append(Microseconds(metric.Ticks, metric.Calls, frequency))
-                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency)).Append('}');
+                    .Append(",\"average_us\":").Append(Milliseconds(metric.Ticks * 1000, frequency, metric.Calls))
+                    .Append(",\"net_ms\":").Append(Milliseconds(capture.NetTicks(index), frequency))
+                    .Append(",\"max_ms\":").Append(Milliseconds(metric.Maximum, frequency));
+                AppendSampling(json, metric, frequency);
+                json.Append('}');
             }
         }
 
-        private static string Milliseconds(long ticks, long frequency) =>
-            (ticks * 1000.0 / frequency).ToString("0.######", CultureInfo.InvariantCulture);
+        internal const int MinimumSamples = 32;
 
-        private static string Microseconds(long ticks, long calls, long frequency) =>
-            (ticks * 1000000.0 / frequency / calls).ToString("0.######", CultureInfo.InvariantCulture);
+        private static void AppendSampling(StringBuilder json, MetricSnapshot metric, long frequency)
+        {
+            json.Append(",\"invocations\":").Append(metric.Invocations);
+            if (metric.SampledInvocations == 0) return;
+            json.Append(",\"sampled_invocations\":").Append(metric.SampledInvocations)
+                .Append(",\"timed_samples\":").Append(metric.Samples)
+                .Append(",\"estimated_ms\":").Append(metric.Samples == 0 ? "null" :
+                    Milliseconds(metric.EstimatedTicks, frequency))
+                .Append(",\"low_sample_count\":").Append(metric.Samples < MinimumSamples ? "true" : "false");
+        }
+
+        private static string Milliseconds(double ticks, long frequency, long divisor = 1) =>
+            Number(ticks * 1000.0 / frequency / divisor);
+
+        private static string Number(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 
         private static string Escape(string value)
         {

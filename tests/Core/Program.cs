@@ -473,6 +473,10 @@ internal static class Program
                 sideLines.Contains("  Detail              Frames        Boundary") &&
                 sideLines.Contains("  Median frame ms     8.1           9.4") &&
                 sideLines.Contains("  Worst frame ms      38.3          39.6") &&
+                sideLines.Contains("  Slowest 1 in 20 ms  10.3          11.6") &&
+                sideLines.Contains("  Slowest 1 in 100 ms 13.3          14.6") &&
+                side.Contains("Slowest 1 in 20 is the frame time that one frame in 20 took longer than") &&
+                !side.Contains("percentile") &&
                 sideLines.Contains("  Mod code ms         -             1.10") &&
                 sideLines.Contains("  Garbage collections 60            450"),
                 "selected runs are shown side by side, one column each");

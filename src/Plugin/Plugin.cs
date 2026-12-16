@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.1";
+        public const string Version = "0.2.2";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;
@@ -539,6 +539,7 @@ namespace SailwindModProfiler
             fittedSource = text;
             fittedColumns = columns;
             fittedLines = CaptureReport.Fit(text.TrimEnd(), columns);
+            markedLine = -1;
             return fittedLines;
         }
 
@@ -627,12 +628,23 @@ namespace SailwindModProfiler
         }
 
         // Only the lines in view are drawn, one label each, so long reports stay cheap and never overlap.
+        // Clicking a line marks it, to follow a row across the columns of a wide table.
         private void DrawText()
         {
-            if (lineHeight <= 0)
+            // Measured on every layout pass: a font loaded from the system reports its real size only once its
+            // characters have been requested, so a size taken once at the start can be too small.
+            if (Event.current.type == EventType.Layout || lineHeight <= 0)
             {
-                lineHeight = Mathf.Ceil(textStyle.CalcHeight(new GUIContent("Ag"), 1000f));
+                Font font = textStyle.font;
+                if (font != null) font.RequestCharactersInTexture("AgjW0|\u2500", textStyle.fontSize);
+                lineHeight = Mathf.Ceil(Mathf.Max(font != null ? font.lineHeight : 0,
+                    textStyle.CalcSize(new GUIContent("Agj|")).y, textStyle.fontSize * 1.25f));
                 charWidth = textStyle.CalcSize(new GUIContent(new string('W', 100))).x / 100f;
+            }
+            if (marked == null)
+            {
+                marked = SolidTexture(new Color(0.25f, 0.5f, 0.95f, 0.35f));
+                hovered = SolidTexture(new Color(1f, 1f, 1f, 0.07f));
             }
             const float ScrollbarWidth = 20;
             float width = windowRect.width - 24 - ScrollbarWidth;
@@ -641,9 +653,35 @@ namespace SailwindModProfiler
             Rect area = GUILayoutUtility.GetRect(width, lines.Length * lineHeight + 4);
             int first = Mathf.Max(0, Mathf.FloorToInt(scroll.y / lineHeight));
             int last = Mathf.Min(lines.Length, first + Mathf.CeilToInt(windowRect.height / lineHeight) + 1);
+            Event current = Event.current;
+            // Only a pointer over the visible part of the list counts, not one over the controls above it.
+            int pointed = area.Contains(current.mousePosition) && current.mousePosition.y >= scroll.y
+                ? Mathf.FloorToInt((current.mousePosition.y - area.y) / lineHeight) : -1;
+            if (current.type == EventType.MouseDown && current.button == 0 && pointed >= 0 && pointed < lines.Length)
+            {
+                markedLine = markedLine == pointed ? -1 : pointed;
+                current.Use();
+            }
             for (int i = first; i < last; i++)
-                GUI.Label(new Rect(area.x + 4, area.y + i * lineHeight, width - 4, lineHeight), lines[i], textStyle);
+            {
+                var row = new Rect(area.x, area.y + i * lineHeight, width, lineHeight);
+                if (current.type == EventType.Repaint && (i == markedLine || i == pointed))
+                    GUI.DrawTexture(row, i == markedLine ? marked : hovered);
+                GUI.Label(new Rect(row.x + 4, row.y, width - 4, lineHeight), lines[i], textStyle);
+            }
             GUILayout.EndScrollView();
+        }
+
+        private int markedLine = -1;
+        private Texture2D marked;
+        private Texture2D hovered;
+
+        private static Texture2D SolidTexture(Color color)
+        {
+            var texture = new Texture2D(1, 1);
+            texture.SetPixel(0, 0, color);
+            texture.Apply();
+            return texture;
         }
 
         private void SwitchTab(int tab, bool side)

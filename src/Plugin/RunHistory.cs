@@ -237,8 +237,8 @@ namespace SailwindModProfiler
             text.AppendLine(Row("Detail", run => run.Detail));
             text.AppendLine(Row("Average frame ms", run => Figure(run.FrameMs, 1)));
             text.AppendLine(Row("Median frame ms", run => Figure(run.MedianMs, 1)));
-            text.AppendLine(Row("95th percentile ms", run => Figure(run.P95Ms, 1)));
-            text.AppendLine(Row("99th percentile ms", run => Figure(run.P99Ms, 1)));
+            text.AppendLine(Row("Slowest 1 in 20 ms", run => Figure(run.P95Ms, 1)));
+            text.AppendLine(Row("Slowest 1 in 100 ms", run => Figure(run.P99Ms, 1)));
             text.AppendLine(Row("Worst frame ms", run => Figure(run.WorstMs, 1)));
             text.AppendLine(Row("Game phase ms", run => Figure(run.GamePhaseMs, 1)));
             text.AppendLine(Row("Rendering ms", run => run.GamePhaseMs > 0 ? Figure(run.FrameMs - run.GamePhaseMs, 1) : "-"));
@@ -252,6 +252,9 @@ namespace SailwindModProfiler
             text.AppendLine(Row("Resolution", run => run.Resolution));
             text.AppendLine(Row("Graphics quality", run => run.Quality));
             text.AppendLine(Row("Game version", run => run.GameVersion));
+            text.AppendLine();
+            text.AppendLine(Runtime.CaptureReport.Wrap("Slowest 1 in 20 is the frame time that one frame in 20 took longer " +
+                "than, and Slowest 1 in 100 the same for one frame in 100.", ""));
 
             // Mods over the threshold in any run, and mods some runs did not load.
             Dictionary<string, RunMod>[] indexes = runs.Select(Index).ToArray();

@@ -66,6 +66,10 @@ namespace SailwindModProfiler.Runtime
                 Paragraph("Average frame: {0:0.0} ms ({1:0} fps). Game phase (scripts, physics, animation): {2:0.0} ms. " +
                     "Rendering and everything after: {3:0.0} ms.", frameMs, fps, gameMs, Math.Max(0, frameMs - gameMs));
             else Paragraph("Average frame: {0:0.0} ms ({1:0} fps).", frameMs, fps);
+            if (frames.QuarterHighTicks > 0)
+                Paragraph("The average frame in each quarter of the run was between {0:0.0} and {1:0.0} ms. Differences " +
+                    "between runs smaller than this spread can come from what was on screen rather than from a mod.",
+                    Ms(frames.QuarterLowTicks), Ms(frames.QuarterHighTicks));
 
             bool hooked = main.Cost.Measured || main.Plugins.Any(plugin => plugin.Calls > 0);
             if (!hooked)
@@ -78,7 +82,7 @@ namespace SailwindModProfiler.Runtime
                 return text.ToString();
             }
             if (main.Cost.Measured) Line("Profiler hooks added about {0:0.0##} ms per frame.", HookMs(result) / count);
-            else text.AppendLine("The profiler hooks' own cost could not be measured and is included in mod times.");
+            else text.AppendLine("The profiler hooks' cost could not be measured and is included in mod times.");
             text.AppendLine();
 
             Dictionary<int, List<SlowFrame>> stutterMods = AssignStutters(frames);
@@ -90,7 +94,8 @@ namespace SailwindModProfiler.Runtime
             string thresholdText = Number(threshold);
             if (listed.Length != 0)
             {
-                Line("Mods with a recorded cost in this run (over {0} ms per frame)", thresholdText);
+                Paragraph("Time spent running each mod's code, for mods over {0} ms per frame. Objects a mod adds " +
+                    "to the world are not included.", thresholdText);
                 string[] names = listed.Select(plugin => Name(main, options, plugin)).ToArray();
                 int nameWidth = Math.Min(36, names.Max(name => name.Length));
                 for (int i = 0; i < listed.Length; i++)
@@ -118,8 +123,9 @@ namespace SailwindModProfiler.Runtime
                     string.IsNullOrEmpty(options.Selection) ? "" : "profiled ", others, thresholdText);
             Line("Recorded mod code in total: {0:0.00} ms of the {1:0.0} ms frame ({2:0}%).",
                 Ms(frames.NetOwnedTicks()) / count, frameMs, Share(frames.NetOwnedTicks(), frames.TotalTicks));
-            Paragraph("Time spent inside the game's own methods, rendering, and objects mods add to the world is not " +
-                "part of these figures.");
+            Paragraph("Work a mod causes inside the game's methods or rendering counts as game time, not as the " +
+                "mod's. Before reporting a mod's cost to its author, compare Frames runs with and without it in the " +
+                "same place.");
             text.AppendLine();
 
             Stutters(text, result, options, stutterMods);
@@ -367,7 +373,7 @@ namespace SailwindModProfiler.Runtime
                     "per frame in all. Frame and game-phase times include that. Mod and method times have the hooks' " +
                     "measured share removed, including hooks on calls nested inside them.",
                     Ns(cost.Timed), Ns(cost.Untimed), HookMs(result) / count);
-            else text.AppendLine("The hooks' cost could not be measured, so mod times include the profiler's own overhead.");
+            else text.AppendLine("The hooks' cost could not be measured, so mod times include the profiler's overhead.");
             text.AppendLine("Mod times include work inside their calls, such as game code and other mods' patches.");
             if (main.SampledMethodsByPlugin.Any(methods => methods > 0) || background.SampledMethodsByPlugin.Any(methods => methods > 0))
                 text.AppendLine("Methods called too often to time every call are sampled: the skipped calls are estimated " +

@@ -230,6 +230,10 @@ namespace SailwindModProfiler.Runtime
         // Frames longer than StutterMultiplier times the frames around them, in the order they happened.
         internal SlowFrame[] Stutters;
         internal long MedianTicks;
+        // The lowest and highest average frame among the capture's four quarters, by frame count; zero when the
+        // capture is too short to split.
+        internal long QuarterLowTicks;
+        internal long QuarterHighTicks;
         internal double StutterMultiplier;
         // Stutters seen after the record limit was reached; they count in totals but have no details.
         internal int UnrecordedStutters;
@@ -819,6 +823,20 @@ namespace SailwindModProfiler.Runtime
                 MedianTicks = frameTimes.Percentile(0.5),
                 StutterMultiplier = stutterMultiplier
             };
+            if (frameLengths.Count >= 4)
+            {
+                stats.QuarterLowTicks = long.MaxValue;
+                for (int quarter = 0; quarter < 4; quarter++)
+                {
+                    int start = frameLengths.Count * quarter / 4;
+                    int end = frameLengths.Count * (quarter + 1) / 4;
+                    long sum = 0;
+                    for (int i = start; i < end; i++) sum += frameLengths[i];
+                    long average = sum / (end - start);
+                    stats.QuarterLowTicks = Math.Min(stats.QuarterLowTicks, average);
+                    stats.QuarterHighTicks = Math.Max(stats.QuarterHighTicks, average);
+                }
+            }
             JudgeStutters();
             stats.Stutters = judgedStutters;
             stats.UnrecordedStutters = Math.Max(0, judgedTotal - judgedStutters.Length);

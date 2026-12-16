@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.3";
+        public const string Version = "0.2.4";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;
@@ -379,6 +379,8 @@ namespace SailwindModProfiler
                 Frames = frames.Frames,
                 FrameMs = Ms(frames.TotalTicks) / count,
                 MedianMs = Ms(frames.FrameTimes.Percentile(0.5)),
+                QuarterLowMs = Ms(frames.QuarterLowTicks),
+                QuarterHighMs = Ms(frames.QuarterHighTicks),
                 WorstMs = Ms(frames.FrameTimes.MaximumTicks),
                 GamePhaseMs = frames.GamePhase.Count > 0 ? Ms(frames.GamePhase.TotalTicks) / frames.GamePhase.Count : 0,
                 ModMs = hooked ? Ms(frames.NetOwnedTicks()) / count : (double?)null,
@@ -547,6 +549,8 @@ namespace SailwindModProfiler
                 textStyle = new GUIStyle(GUI.skin.label)
                 {
                     fontSize = 14, wordWrap = false, richText = false, clipping = TextClipping.Clip,
+                    // Centred in its row, so the text sits inside the hover and mark bars drawn behind it.
+                    alignment = TextAnchor.MiddleLeft,
                     margin = new RectOffset(0, 0, 0, 0), padding = new RectOffset(0, 0, 0, 0)
                 };
                 textStyle.normal.textColor = new Color(0.92f, 0.92f, 0.92f);

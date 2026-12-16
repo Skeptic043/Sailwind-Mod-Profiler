@@ -28,7 +28,9 @@ The `Detail` setting decides what a run measures, and runs with different settin
 - `Deep` times every method inside the mods you list in `Mods`, to find the exact call that is slow. It takes longer to prepare and adds more cost than `Boundary`, so use it on one or two mods at a time.
 - `Frames` records only frame times, game-phase times and stutters, with no hooks and no added cost. It does not name any mod. It is for measuring a mod's whole cost: record a run with the mod and a run without it in the same place, then compare the two.
 
-`Boundary` and `Deep` only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's own simulation and rendering instead, and so does work a mod does inside the game's own methods. Only a `Frames` comparison shows that cost. Compare runs that use the same setting, because the hooks in `Boundary` and `Deep` runs slow every frame a little.
+`Boundary` and `Deep` only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's simulation and rendering instead, and so does work a mod does inside the game's methods. Only a `Frames` comparison shows that cost. Compare runs that use the same setting, because the hooks in `Boundary` and `Deep` runs slow every frame a little.
+
+To check one mod's whole cost, stand in the same place doing the same thing and record four `Frames` runs, alternating: one with the mod, two without it, then one with it again. Alternating evens out slow drift such as the time of day or weather changing. Each report gives the average frame for each quarter of the run, and `Compare` marks differences smaller than that spread as within the variation inside the runs, because those can come from what was on screen rather than from the mod. `Compare` only compares frame times between runs with the same `Detail` setting.
 
 ## Configuration
 
@@ -50,7 +52,7 @@ Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after t
 
 ## Compatibility
 
-The profiler works alongside any mod list and needs no changes in the mods it measures. It times main-thread work, so a mod that does its work inside the game's own methods shows up as game time.
+The profiler works alongside any mod list and needs no changes in the mods it measures. It times main-thread work, so a mod that does its work inside the game's methods shows up as game time.
 
 ## AI Use
 

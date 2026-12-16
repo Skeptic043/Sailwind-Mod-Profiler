@@ -25,14 +25,11 @@ namespace SailwindModProfiler
         internal string ProfilerVersion = "";
         internal string GameVersion = "";
         internal string Resolution = "";
-        internal string Quality = "";
         internal double Seconds;
         internal long Frames;
         internal double FrameMs;
         // Zero in summaries saved before these were recorded.
         internal double MedianMs;
-        internal double P95Ms;
-        internal double P99Ms;
         internal double WorstMs;
         // Zero when the game phase was not recorded.
         internal double GamePhaseMs;
@@ -41,7 +38,6 @@ namespace SailwindModProfiler
         internal double HookMs;
         internal int Collections;
         internal int Stutters;
-        internal double StutterThresholdMs;
         internal List<RunMod> Mods = new List<RunMod>();
 
         internal string Label => Time.ToString("d MMM HH:mm", CultureInfo.InvariantCulture);
@@ -56,20 +52,16 @@ namespace SailwindModProfiler
             Put("profiler", Clean(ProfilerVersion));
             Put("game", Clean(GameVersion));
             Put("resolution", Clean(Resolution));
-            Put("quality", Clean(Quality));
             Put("seconds", Number(Seconds));
             Put("frames", Frames.ToString(CultureInfo.InvariantCulture));
             Put("frame_ms", Number(FrameMs));
             Put("median_ms", Number(MedianMs));
-            Put("p95_ms", Number(P95Ms));
-            Put("p99_ms", Number(P99Ms));
             Put("worst_ms", Number(WorstMs));
             Put("game_phase_ms", Number(GamePhaseMs));
             Put("mod_ms", ModMs.HasValue ? Number(ModMs.Value) : "");
             Put("hook_ms", Number(HookMs));
             Put("gc", Collections.ToString(CultureInfo.InvariantCulture));
             Put("stutters", Stutters.ToString(CultureInfo.InvariantCulture));
-            Put("stutter_threshold_ms", Number(StutterThresholdMs));
             foreach (RunMod mod in Mods)
                 Put("mod", Clean(mod.Guid) + "\t" + Clean(mod.Name) + "\t" + Clean(mod.Version) + "\t" +
                     (mod.MsPerFrame.HasValue ? Number(mod.MsPerFrame.Value) : ""));
@@ -99,20 +91,16 @@ namespace SailwindModProfiler
                     case "profiler": run.ProfilerVersion = value; break;
                     case "game": run.GameVersion = value; break;
                     case "resolution": run.Resolution = value; break;
-                    case "quality": run.Quality = value; break;
                     case "seconds": run.Seconds = Real(value); break;
                     case "frames": long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Frames); break;
                     case "frame_ms": run.FrameMs = Real(value); break;
                     case "median_ms": run.MedianMs = Real(value); break;
-                    case "p95_ms": run.P95Ms = Real(value); break;
-                    case "p99_ms": run.P99Ms = Real(value); break;
                     case "worst_ms": run.WorstMs = Real(value); break;
                     case "game_phase_ms": run.GamePhaseMs = Real(value); break;
                     case "mod_ms": run.ModMs = value.Length == 0 ? (double?)null : Real(value); break;
                     case "hook_ms": run.HookMs = Real(value); break;
                     case "gc": int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Collections); break;
                     case "stutters": int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Stutters); break;
-                    case "stutter_threshold_ms": run.StutterThresholdMs = Real(value); break;
                     case "mod":
                         string[] fields = value.Split('\t');
                         if (fields.Length < 4) break;
@@ -237,24 +225,17 @@ namespace SailwindModProfiler
             text.AppendLine(Row("Detail", run => run.Detail));
             text.AppendLine(Row("Average frame ms", run => Figure(run.FrameMs, 1)));
             text.AppendLine(Row("Median frame ms", run => Figure(run.MedianMs, 1)));
-            text.AppendLine(Row("Slowest 1 in 20 ms", run => Figure(run.P95Ms, 1)));
-            text.AppendLine(Row("Slowest 1 in 100 ms", run => Figure(run.P99Ms, 1)));
             text.AppendLine(Row("Worst frame ms", run => Figure(run.WorstMs, 1)));
             text.AppendLine(Row("Game phase ms", run => Figure(run.GamePhaseMs, 1)));
             text.AppendLine(Row("Rendering ms", run => run.GamePhaseMs > 0 ? Figure(run.FrameMs - run.GamePhaseMs, 1) : "-"));
             text.AppendLine(Row("Mod code ms", run => run.ModMs.HasValue ? Figure(run.ModMs.Value, 2) : "-"));
             text.AppendLine(Row("Profiler hooks ms", run => Figure(run.HookMs, 2)));
             text.AppendLine(Row("Stutters", run => run.Stutters.ToString(CultureInfo.InvariantCulture)));
-            text.AppendLine(Row("Stutter over ms", run => Figure(run.StutterThresholdMs, 1)));
             text.AppendLine(Row("Garbage collections", run => run.Collections.ToString(CultureInfo.InvariantCulture)));
             text.AppendLine(Row("Seconds", run => run.Seconds.ToString("0", CultureInfo.InvariantCulture)));
             text.AppendLine(Row("Mods loaded", run => run.Mods.Count.ToString(CultureInfo.InvariantCulture)));
             text.AppendLine(Row("Resolution", run => run.Resolution));
-            text.AppendLine(Row("Graphics quality", run => run.Quality));
             text.AppendLine(Row("Game version", run => run.GameVersion));
-            text.AppendLine();
-            text.AppendLine(Runtime.CaptureReport.Wrap("Slowest 1 in 20 is the frame time that one frame in 20 took longer " +
-                "than, and Slowest 1 in 100 the same for one frame in 100.", ""));
 
             // Mods over the threshold in any run, and mods some runs did not load.
             Dictionary<string, RunMod>[] indexes = runs.Select(Index).ToArray();
@@ -341,8 +322,6 @@ namespace SailwindModProfiler
             }
             if (older.Resolution != newer.Resolution)
                 yield return "Resolution differs (" + older.Resolution + ", " + newer.Resolution + ").";
-            if (older.Quality != newer.Quality)
-                yield return "Graphics quality differs (" + older.Quality + ", " + newer.Quality + ").";
             if (older.GameVersion != newer.GameVersion)
                 yield return "Game version differs (" + older.GameVersion + ", " + newer.GameVersion + ").";
         }

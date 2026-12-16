@@ -133,6 +133,10 @@ namespace SailwindModProfiler.Runtime
         // When the frame started, counted from the start of the capture's first counted frame.
         internal long StartTicks;
         internal long Ticks;
+        // The middle length of the frames just before and after this one, which a stutter is judged against.
+        internal long UsualTicks;
+        // Position among the capture's counted frames.
+        internal int Index;
         // The frame's game phase, or zero when it was not recorded.
         internal long GamePhaseTicks;
         internal long OwnedTicks;
@@ -223,10 +227,9 @@ namespace SailwindModProfiler.Runtime
         internal long[] PluginWorstTicks;
         internal int[] PluginFrames;
         internal long[] PluginInvocations;
-        // Frames longer than StutterThresholdTicks, in the order they happened.
+        // Frames longer than StutterMultiplier times the frames around them, in the order they happened.
         internal SlowFrame[] Stutters;
         internal long MedianTicks;
-        internal long StutterThresholdTicks;
         internal double StutterMultiplier;
         // Stutters seen after the record limit was reached; they count in totals but have no details.
         internal int UnrecordedStutters;
@@ -243,11 +246,13 @@ namespace SailwindModProfiler.Runtime
     {
         private const int SlowFrameMethods = 5;
         private const int SlowFramePlugins = 5;
-        // Stutters are judged against the whole capture's median, which is only known at the end, so frames are
-        // kept while they are well above the median so far. The first frames are all kept while it settles.
+        // A stutter is judged against the frames on both sides of it, so a lasting slowdown, such as moving
+        // somewhere heavier, is not a run of stutters. The frames after it are only known later, so a frame is
+        // kept when it is over the multiplier times the shortest of the frames before it. That never misses a
+        // stutter: at most half of the frames it is judged against come after it, so the shortest frame before it
+        // is never longer than their middle length. The first frames are all kept.
         private const int CandidateLimit = 5000;
-        private const int SettlingFrames = 64;
-        private const double CandidateMargin = 0.75;
+        private const int Neighbours = 30;
 
         private struct Counter
         {
@@ -327,7 +332,13 @@ namespace SailwindModProfiler.Runtime
         private readonly long[] pluginWorstTicks;
         private readonly int[] pluginFrames;
         private readonly List<SlowFrame> candidates = new List<SlowFrame>();
-        private long runningMedian;
+        // Every counted frame's length, in order, for judging stutters against their neighbours.
+        private readonly List<long> frameLengths = new List<long>();
+        private readonly long[] window = new long[2 * Neighbours];
+        // Stutters judged for the frames recorded so far; a stopped capture is snapshotted several times.
+        private int judgedFrames = -1;
+        private SlowFrame[] judgedStutters = new SlowFrame[0];
+        private int judgedTotal;
         private double stutterMultiplier = 2;
         private long clockOpened;
         private long frameGamePhase;
@@ -440,11 +451,12 @@ namespace SailwindModProfiler.Runtime
             Array.Clear(pluginWorstTicks, 0, pluginCount);
             Array.Clear(pluginFrames, 0, pluginCount);
             candidates.Clear();
-            runningMedian = 0;
+            frameLengths.Clear();
+            judgedFrames = -1;
             frameGamePhase = 0;
         }
 
-        // A frame longer than this many times the capture's median frame counts as a stutter.
+        // A frame longer than this many times the frames around it counts as a stutter.
         internal void SetStutterMultiplier(double multiplier) => stutterMultiplier = Math.Max(1, multiplier);
 
         internal ScopeToken Enter(int method, long now, bool mainThread) => Enter(method, mainThread, now);
@@ -616,16 +628,61 @@ namespace SailwindModProfiler.Runtime
                     pluginFrames[plugin]++;
                     if (spent > pluginWorstTicks[plugin]) pluginWorstTicks[plugin] = spent;
                 }
-                if (frameTimes.Count <= SettlingFrames || (frameTimes.Count & 63) == 0)
-                    runningMedian = frameTimes.Percentile(0.5);
-                if (candidates.Count < CandidateLimit && (frameTimes.Count <= SettlingFrames ||
-                    ticks > runningMedian * Math.Max(1.25, stutterMultiplier * CandidateMargin)))
-                    candidates.Add(RecordSlow(frame, ticks, collectionsInFrame));
+                int index = frameLengths.Count;
+                if (candidates.Count < CandidateLimit && (index < Neighbours ||
+                    ticks > ShortestBefore(index) * stutterMultiplier))
+                {
+                    SlowFrame slow = RecordSlow(frame, ticks, collectionsInFrame);
+                    slow.Index = index;
+                    candidates.Add(slow);
+                }
+                frameLengths.Add(ticks);
             }
             else clockOpened = now;
             ClearFrame();
             frameStart = now;
             frameOpen = true;
+        }
+
+        private void JudgeStutters()
+        {
+            if (judgedFrames == frameLengths.Count) return;
+            var stutters = new List<SlowFrame>();
+            foreach (SlowFrame frame in candidates)
+            {
+                frame.UsualTicks = Usual(frame.Index - Neighbours, frame.Index + Neighbours + 1, frame.Index);
+                if (frame.UsualTicks > 0 && frame.Ticks > frame.UsualTicks * stutterMultiplier) stutters.Add(frame);
+            }
+            // The total comes from every frame's length, so it stays exact where details were not kept.
+            int total = 0;
+            for (int i = 0; i < frameLengths.Count; i++)
+            {
+                long usual = Usual(i - Neighbours, i + Neighbours + 1, i);
+                if (usual > 0 && frameLengths[i] > usual * stutterMultiplier) total++;
+            }
+            judgedStutters = stutters.ToArray();
+            judgedTotal = total;
+            judgedFrames = frameLengths.Count;
+        }
+
+        private long ShortestBefore(int index)
+        {
+            long shortest = long.MaxValue;
+            for (int i = index - Neighbours; i < index; i++)
+                if (frameLengths[i] < shortest) shortest = frameLengths[i];
+            return shortest;
+        }
+
+        // The middle length of the counted frames from start up to end, leaving out the frame being judged.
+        // Zero when there are none.
+        private long Usual(int start, int end, int skip)
+        {
+            int count = 0;
+            for (int i = Math.Max(0, start); i < Math.Min(end, frameLengths.Count); i++)
+                if (i != skip) window[count++] = frameLengths[i];
+            if (count == 0) return 0;
+            Array.Sort(window, 0, count);
+            return window[count / 2];
         }
 
         // Called on the main thread at the end of LateUpdate with the time since the frame's first physics step
@@ -762,14 +819,9 @@ namespace SailwindModProfiler.Runtime
                 MedianTicks = frameTimes.Percentile(0.5),
                 StutterMultiplier = stutterMultiplier
             };
-            stats.StutterThresholdTicks = (long)(stats.MedianTicks * stutterMultiplier);
-            stats.Stutters = candidates.Where(frame => frame.Ticks > stats.StutterThresholdTicks).ToArray();
-            // The total comes from every frame's length, so it is exact to a histogram bucket even where details
-            // were not kept.
-            int total = 0;
-            for (int i = 0; i < frameTimes.Histogram.Length; i++)
-                if (i * frameTimes.BucketTicks >= stats.StutterThresholdTicks) total += frameTimes.Histogram[i];
-            stats.UnrecordedStutters = Math.Max(0, total - stats.Stutters.Length);
+            JudgeStutters();
+            stats.Stutters = judgedStutters;
+            stats.UnrecordedStutters = Math.Max(0, judgedTotal - judgedStutters.Length);
             Array.Copy(pluginFrameTicks, stats.PluginTicks, pluginCount);
             Array.Copy(pluginFrameExtraTicks, stats.PluginExtraTicks, pluginCount);
             Array.Copy(pluginFrameOverhead, stats.PluginOverhead, pluginCount);

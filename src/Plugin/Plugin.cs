@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.2";
+        public const string Version = "0.2.3";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;
@@ -81,7 +81,7 @@ namespace SailwindModProfiler
             captureStartup = Config.Bind("Capture", "CaptureStartup", false,
                 "Begin a capture as soon as the profiler loads, to include mod loading. Otherwise nothing is hooked until the toggle key is pressed.");
             stutterMultiplier = Config.Bind("Capture", "StutterMultiplier", 2f,
-                new ConfigDescription("A frame that takes longer than this many times the capture's usual (median) frame counts as a stutter. " +
+                new ConfigDescription("A frame that takes longer than this many times the frames just before and after it counts as a stutter. " +
                     "Applies to the next capture.", new AcceptableValueRange<float>(1.5f, 10f)));
             reportThreshold = Config.Bind("Results", "ReportThresholdMs", 0.1f,
                 new ConfigDescription("Mods with more recorded time than this, in milliseconds per frame, are listed by name in the results.",
@@ -257,7 +257,7 @@ namespace SailwindModProfiler
                     .Append("\",\"name\":\"").Append(Escape(info.Metadata.Name))
                     .Append("\",\"version\":\"").Append(Escape(info.Metadata.Version?.ToString())).Append("\"}");
             }
-            captureHeader = "{\"type\":\"header\",\"schema\":7,\"profiler_version\":\"" + Version +
+            captureHeader = "{\"type\":\"header\",\"schema\":8,\"profiler_version\":\"" + Version +
                 "\",\"reason\":\"" + Escape(reason) + "\",\"unity\":\"" + Escape(Application.unityVersion) +
                 "\",\"game_version\":\"" + Escape(Application.version) +
                 "\",\"detail\":\"" + captureDetail.ToString().ToLowerInvariant() +
@@ -375,20 +375,16 @@ namespace SailwindModProfiler
                 ProfilerVersion = Version,
                 GameVersion = Application.version,
                 Resolution = Screen.width + "x" + Screen.height,
-                Quality = QualityName(),
                 Seconds = frames.TotalTicks / (double)result.Frequency,
                 Frames = frames.Frames,
                 FrameMs = Ms(frames.TotalTicks) / count,
                 MedianMs = Ms(frames.FrameTimes.Percentile(0.5)),
-                P95Ms = Ms(frames.FrameTimes.Percentile(0.95)),
-                P99Ms = Ms(frames.FrameTimes.Percentile(0.99)),
                 WorstMs = Ms(frames.FrameTimes.MaximumTicks),
                 GamePhaseMs = frames.GamePhase.Count > 0 ? Ms(frames.GamePhase.TotalTicks) / frames.GamePhase.Count : 0,
                 ModMs = hooked ? Ms(frames.NetOwnedTicks()) / count : (double?)null,
                 HookMs = CaptureReport.HookMs(result) / count,
                 Collections = frames.Collections,
-                Stutters = frames.Stutters.Length + frames.UnrecordedStutters,
-                StutterThresholdMs = Ms(frames.StutterThresholdTicks)
+                Stutters = frames.Stutters.Length + frames.UnrecordedStutters
             };
             foreach (BepInEx.PluginInfo info in loaded)
             {
@@ -406,13 +402,6 @@ namespace SailwindModProfiler
                 });
             }
             return run;
-        }
-
-        private static string QualityName()
-        {
-            int level = QualitySettings.GetQualityLevel();
-            string[] names = QualitySettings.names;
-            return level >= 0 && level < names.Length ? names[level] : level.ToString(CultureInfo.InvariantCulture);
         }
 
         private string notice;

@@ -126,13 +126,13 @@ namespace SailwindModProfiler.Runtime
             return text.ToString();
         }
 
-        // Each stutter goes to the mod whose code was more than half of the time the frame ran over the median.
+        // Each stutter goes to the mod whose code was more than half of the time the frame ran over its usual length.
         internal static Dictionary<int, List<SlowFrame>> AssignStutters(FrameStats frames)
         {
             var assigned = new Dictionary<int, List<SlowFrame>>();
             foreach (SlowFrame frame in frames.Stutters)
             {
-                int plugin = Culprit(frame, frames.MedianTicks);
+                int plugin = Culprit(frame);
                 if (plugin < 0) continue;
                 if (!assigned.TryGetValue(plugin, out List<SlowFrame> list)) assigned[plugin] = list = new List<SlowFrame>();
                 list.Add(frame);
@@ -140,10 +140,10 @@ namespace SailwindModProfiler.Runtime
             return assigned;
         }
 
-        private static int Culprit(SlowFrame frame, long medianTicks)
+        private static int Culprit(SlowFrame frame)
         {
             if (frame.Plugins.Length == 0) return -1;
-            long extra = Math.Max(1, frame.Ticks - medianTicks);
+            long extra = Math.Max(1, frame.Ticks - frame.UsualTicks);
             return frame.PluginTicks[0] * 2 > extra ? frame.Plugins[0] : -1;
         }
 
@@ -160,9 +160,8 @@ namespace SailwindModProfiler.Runtime
             double seconds = frames.TotalTicks / (double)frequency;
             string times = frames.StutterMultiplier == 2 ? "twice" :
                 Number(frames.StutterMultiplier) + " times";
-            string definition = string.Format(CultureInfo.InvariantCulture,
-                "A stutter is a frame that took more than {0} the usual {1:0.0} ms (over {2:0.0} ms here).",
-                times, Ms(frames.MedianTicks), Ms(frames.StutterThresholdTicks));
+            string definition = "A stutter is a frame that took more than " + times +
+                " as long as the frames just before and after it.";
             int total = frames.Stutters.Length + frames.UnrecordedStutters;
             if (total == 0)
             {
@@ -224,15 +223,17 @@ namespace SailwindModProfiler.Runtime
             SlowFrame[] shown = Shown(frames);
             if (shown.Length < frames.Stutters.Length)
                 Line("The {0} longest of {1} recorded stutters, in order:", shown.Length, frames.Stutters.Length);
-            string StutterRow(string at, string frame, string game, string render, string gc, string mods) =>
-                ("  " + at.PadRight(6) + frame.PadLeft(8) + "  " + game.PadLeft(7) + "  " + render.PadLeft(9) + "  " +
+            string StutterRow(string at, string frame, string usual, string game, string render, string gc, string mods) =>
+                ("  " + at.PadRight(6) + frame.PadLeft(8) + "  " + usual.PadLeft(8) + "  " + game.PadLeft(7) + "  " +
+                    render.PadLeft(9) + "  " +
                     gc.PadRight(3) + (hooked ? "  " + mods : "")).TrimEnd();
             if (shown.Length != 0)
-                Header(text, StutterRow("At", "Frame ms", "Game ms", "Render ms", "GC", "Mod code ms"));
+                Header(text, StutterRow("At", "Frame ms", "Usual ms", "Game ms", "Render ms", "GC", "Mod code ms"));
             foreach (SlowFrame frame in shown)
             {
                 bool phased = frame.GamePhaseTicks > 0;
                 text.AppendLine(StutterRow(Clock(frame.StartTicks, frequency), Fixed(Ms(frame.Ticks)),
+                    Fixed(Ms(frame.UsualTicks)),
                     phased ? Fixed(Ms(frame.GamePhaseTicks)) : "-",
                     phased ? Fixed(Ms(Math.Max(0, frame.Ticks - frame.GamePhaseTicks))) : "-",
                     frame.Collections > 0 ? "yes" : "no", StutterMods(main, frame, frequency, false)));

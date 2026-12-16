@@ -68,7 +68,6 @@ namespace SailwindModProfiler.Runtime
             var json = new StringBuilder(1024);
             json.Append("{\"type\":\"stutters\",\"median_frame_ms\":").Append(Milliseconds(frames.MedianTicks, frequency))
                 .Append(",\"multiplier\":").Append(Number(frames.StutterMultiplier))
-                .Append(",\"threshold_ms\":").Append(Milliseconds(frames.StutterThresholdTicks, frequency))
                 .Append(",\"unrecorded\":").Append(frames.UnrecordedStutters)
                 .Append(",\"frames\":[");
             for (int i = 0; i < frames.Stutters.Length; i++)
@@ -78,6 +77,7 @@ namespace SailwindModProfiler.Runtime
                 json.Append("{\"frame\":").Append(frame.Frame)
                     .Append(",\"at_s\":").Append(Number(frame.StartTicks / (double)frequency))
                     .Append(",\"frame_ms\":").Append(Milliseconds(frame.Ticks, frequency))
+                    .Append(",\"usual_ms\":").Append(Milliseconds(frame.UsualTicks, frequency))
                     .Append(",\"game_phase_ms\":").Append(Milliseconds(frame.GamePhaseTicks, frequency))
                     .Append(",\"owned_ms\":").Append(Milliseconds(frame.OwnedTicks, frequency))
                     .Append(",\"gc0\":").Append(frame.Collections)

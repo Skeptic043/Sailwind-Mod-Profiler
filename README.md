@@ -20,7 +20,15 @@ The profiler does nothing until you press `F3`. It then installs its timing hook
 
 The results window opens when the capture finishes, and `Insert` shows or hides it again. `This run` shows the average frame time split into the game phase (scripts, physics and animation) and rendering, every mod that recorded more than 0.1 ms per frame with its share of the frame, and the stutters: when each happened, how long it took, which mod's code was most of it, if any, and whether a garbage collection ran in it. `Show details` adds the full tables of mods and methods for mod authors. `Compare` has two views: `Overview` lists your recent runs with the mods that were added, removed or updated between them, and `Side by side` puts up to four runs you choose next to each other, figure by figure and mod by mod. Click a line to mark it, which helps you follow a row across a wide table. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
 
-The figures only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's own simulation and rendering instead, and so does work a mod does inside the game's own methods. To see a mod's whole cost, set `Detail` to `Frames`, record a run with the mod and a run without it in the same place, and compare the two.
+## What each Detail setting records
+
+The `Detail` setting decides what a run measures, and runs with different settings answer different questions.
+
+- `Boundary`, the default, times the code each mod runs when the game calls into it and names the mods and the stutters they caused. The timing hooks add their own cost, which the report states, so its frame times run a little slower than normal play.
+- `Deep` times every method inside the mods you list in `Mods`, to find the exact call that is slow. It takes longer to prepare and adds more cost than `Boundary`, so use it on one or two mods at a time.
+- `Frames` records only frame times, game-phase times and stutters, with no hooks and no added cost. It does not name any mod. It is for measuring a mod's whole cost: record a run with the mod and a run without it in the same place, then compare the two.
+
+`Boundary` and `Deep` only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's own simulation and rendering instead, and so does work a mod does inside the game's own methods. Only a `Frames` comparison shows that cost. Compare runs that use the same setting, because the hooks in `Boundary` and `Deep` runs slow every frame a little.
 
 ## Configuration
 
@@ -33,7 +41,7 @@ Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after t
 | `CaptureSeconds` | `120` | Stops a capture after this many seconds. `0` stops only with `ToggleKey`. |
 | `Detail` | `Boundary` | `Boundary` times every place the game calls into a mod. `Deep` times every method in the selected mods, to find the exact expensive call, and takes longer to prepare. `Frames` records frame times only, with no hooks, for comparing runs with and without a mod. |
 | `Mods` | empty | Comma-separated mod names or GUIDs to profile. Empty profiles every mod. |
-| `StutterMultiplier` | `2` | A frame longer than this many times your usual frame counts as a stutter. Applies to the next capture. |
+| `StutterMultiplier` | `2` | A frame longer than this many times the frames just before and after it counts as a stutter, so a stretch of lower frame rate is not counted as stutters. Applies to the next capture. |
 | `CaptureStartup` | `false` | Starts a capture as soon as the profiler loads, to include mod loading. |
 | `ReportThresholdMs` | `0.1` | Mods with more recorded time than this, in milliseconds per frame, are listed by name. |
 | `ShowResultsWindow` | `true` | Opens the results window when a capture finishes. |

@@ -348,8 +348,9 @@ internal static class Program
             profiler.EndFrame(clock, frame, collections);
         }
         FrameStats frames = profiler.SnapshotFrames();
-        Check(frames.Stutters.Length == 5 && frames.UnrecordedStutters == 0 && frames.StutterThresholdTicks == 20_500,
-            "every frame over twice the median is a stutter and nothing under it is");
+        Check(frames.Stutters.Length == 5 && frames.UnrecordedStutters == 0 &&
+            frames.Stutters.All(frame => frame.UsualTicks == 10_000),
+            "every frame over twice the frames around it is a stutter and nothing under it is");
         Check(frames.Stutters[0].Frame == 200 && frames.Stutters[0].StartTicks == 1_990_000 &&
             frames.Stutters[0].GamePhaseTicks == 4_000 && frames.Stutters[4].Frame == 950,
             "stutters keep their order, start time and game phase");
@@ -362,8 +363,9 @@ internal static class Program
             Version = guid => guid == "vittles" ? "1.0.64" : null
         };
         string summary = CaptureReport.Summary(result, options);
-        Check(summary.Contains("Stutters: 5 in 10 s, about one every 2 s. A stutter is a frame that took") &&
-            summary.Contains("more than twice the usual 10.3 ms (over 20.5 ms here)."), "the stutter count states its definition");
+        string flatSummary = string.Join(" ", summary.Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
+        Check(flatSummary.Contains("Stutters: 5 in 10 s, about one every 2 s. A stutter is a frame that took more than " +
+            "twice as long as the frames just before and after it."), "the stutter count states its definition");
         Check(summary.Contains("Vittles 1.0.64  0.054 ms/frame   below threshold, listed for stutters"),
             "a mod under the threshold is listed when it caused stutters");
         string[] lines = summary.Replace("\r\n", "\n").Split('\n');
@@ -374,10 +376,10 @@ internal static class Program
             "a mod's stutters show their size and steady interval on one row");
         Check(lines.Contains("  Garbage collection         1            -") && lines.Contains("  Game or rendering          1            -"),
             "stutters without a mod culprit are split by garbage collection");
-        int listedRows = Array.IndexOf(lines, "  At    Frame ms  Game ms  Render ms  GC   Mod code ms");
+        int listedRows = Array.IndexOf(lines, "  At    Frame ms  Usual ms  Game ms  Render ms  GC   Mod code ms");
         Check(listedRows >= 0 && lines[listedRows + 1] == "  " + new string('─', lines[listedRows].Length - 2) &&
-            lines.Contains("  0:01      30.0      4.0       26.0  no   Vittles 18.0") &&
-            lines.Contains("  0:09      25.0      4.0       21.0  yes  -"),
+            lines.Contains("  0:01      30.0      10.0      4.0       26.0  no   Vittles 18.0") &&
+            lines.Contains("  0:09      25.0      10.0      4.0       21.0  yes  -"),
             "each stutter is one row with its time, split, garbage collection and mod code");
         Check(!summary.Contains("VittlesPlugin.Update") &&
             CaptureReport.Details(result).Contains("  0:01      30.0  Vittles 18.0 (VittlesPlugin.Update)"),
@@ -403,9 +405,40 @@ internal static class Program
             "a mod over the threshold is shown against the frame and the game phase");
 
         string json = CaptureJson.SlowFrames(result.Main, frames, 1_000_000);
-        Check(json.Contains("\"type\":\"stutters\",\"median_frame_ms\":10.25,\"multiplier\":2,\"threshold_ms\":20.5") &&
-            json.Contains("{\"frame\":200,\"at_s\":1.99,\"frame_ms\":30,\"game_phase_ms\":4,\"owned_ms\":18,\"gc0\":0"),
+        Check(json.Contains("\"type\":\"stutters\",\"median_frame_ms\":10.25,\"multiplier\":2,\"unrecorded\":0") &&
+            json.Contains("{\"frame\":200,\"at_s\":1.99,\"frame_ms\":30,\"usual_ms\":10,\"game_phase_ms\":4,\"owned_ms\":18,\"gc0\":0"),
             "the JSON file lists every stutter with its timing");
+
+        // A long stretch of slower frames, as when the player moves somewhere heavier, is not a run of stutters;
+        // a spike inside it still is.
+        var slowdown = new ProfilerAccumulator(frequency: 1_000_000);
+        slowdown.SetStutterMultiplier(2);
+        slowdown.SetCapturing(true);
+        long now = 0;
+        slowdown.EndFrame(now, 0, 0);
+        for (int frame = 1; frame <= 1200; frame++)
+        {
+            now += frame == 900 ? 40_000 : frame <= 600 ? 8_000 : 17_000;
+            slowdown.EndFrame(now, frame, 0);
+        }
+        FrameStats slowed = slowdown.SnapshotFrames();
+        Check(slowed.Stutters.Length == 1 && slowed.UnrecordedStutters == 0 && slowed.Stutters[0].Frame == 900 &&
+            slowed.Stutters[0].UsualTicks == 17_000,
+            "a lasting slowdown is not counted as stutters, but a spike within it is");
+
+        var speedup = new ProfilerAccumulator(frequency: 1_000_000);
+        speedup.SetStutterMultiplier(2);
+        speedup.SetCapturing(true);
+        now = 0;
+        speedup.EndFrame(now, 0, 0);
+        for (int frame = 1; frame <= 1200; frame++)
+        {
+            now += frame == 606 ? 19_000 : frame <= 600 ? 17_000 : 8_000;
+            speedup.EndFrame(now, frame, 0);
+        }
+        FrameStats sped = speedup.SnapshotFrames();
+        Check(sped.Stutters.Length == 1 && sped.UnrecordedStutters == 0 && sped.Stutters[0].Frame == 606,
+            "a stutter just after the frame rate rises keeps its details");
     }
 
     private static void CheckRunHistory()
@@ -415,10 +448,10 @@ internal static class Program
             var run = new RunSummary
             {
                 Name = name, Time = new DateTime(2026, 12, 15, 21, minute, 0), Detail = detail, ProfilerVersion = "0.2.0",
-                GameVersion = "0.27", Resolution = "2560x1440", Quality = "High", Seconds = 120, Frames = 13000,
+                GameVersion = "0.27", Resolution = "2560x1440", Seconds = 120, Frames = 13000,
                 FrameMs = frame, GamePhaseMs = game, ModMs = detail == "Frames" ? (double?)null : 1.1,
-                HookMs = detail == "Frames" ? 0 : 0.21, Collections = gc, Stutters = 4, StutterThresholdMs = 20,
-                MedianMs = frame - 0.2, P95Ms = frame + 2, P99Ms = frame + 5, WorstMs = frame + 30
+                HookMs = detail == "Frames" ? 0 : 0.21, Collections = gc, Stutters = 4,
+                MedianMs = frame - 0.2, WorstMs = frame + 30
             };
             run.Mods.AddRange(mods);
             return run;
@@ -433,7 +466,7 @@ internal static class Program
         RunSummary parsed = RunSummary.Parse(older.Serialize());
         Check(parsed != null && parsed.Mods.Count == 1 && parsed.Mods[0].Name == "Sailwind Console" &&
             parsed.Mods[0].MsPerFrame == null && parsed.ModMs == null && parsed.FrameMs == 8.3 &&
-            parsed.Time == older.Time && parsed.MedianMs == 8.1 && parsed.P95Ms == 10.3 && parsed.P99Ms == 13.3 &&
+            parsed.Time == older.Time && parsed.MedianMs == 8.1 &&
             parsed.WorstMs == 38.3, "a run summary reads back what was saved");
         Check(RunSummary.Parse("not a run") == null, "text that is not a run summary is ignored");
         RunSummary saved = RunSummary.Parse("time=2026-12-16T10:25:00\nframes=100\nframe_ms=10.5\n");
@@ -473,10 +506,8 @@ internal static class Program
                 sideLines.Contains("  Detail              Frames        Boundary") &&
                 sideLines.Contains("  Median frame ms     8.1           9.4") &&
                 sideLines.Contains("  Worst frame ms      38.3          39.6") &&
-                sideLines.Contains("  Slowest 1 in 20 ms  10.3          11.6") &&
-                sideLines.Contains("  Slowest 1 in 100 ms 13.3          14.6") &&
-                side.Contains("Slowest 1 in 20 is the frame time that one frame in 20 took longer than") &&
-                !side.Contains("percentile") &&
+                !side.Contains("Slowest") && !side.Contains("percentile") && !side.Contains("Graphics quality") &&
+                !side.Contains("Stutter over") &&
                 sideLines.Contains("  Mod code ms         -             1.10") &&
                 sideLines.Contains("  Garbage collections 60            450"),
                 "selected runs are shown side by side, one column each");

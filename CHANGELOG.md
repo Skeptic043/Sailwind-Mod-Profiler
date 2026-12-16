@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2
+## 0.2.3
 
 ### Initial Release
 - Press `F3` to record two minutes of play and see how much frame time each loaded mod's code cost

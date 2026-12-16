@@ -110,7 +110,7 @@ internal static class Program
             result.Frames = stats;
             string report = CaptureReport.Text(result, new ReportOptions { ThresholdMs = 0.05 });
             Check(report.Contains("0.060") && report.Contains("Personal: Personal.Plugin.Update") &&
-                report.Contains("Average frame: 1.0 ms (1000 fps)"), "text report ranks mods and methods");
+                report.Contains("Frame      1.0 ms (1000 fps)"), "text report ranks mods and methods");
             Check(report.Contains("Asset Loader: no timed calls"),
                 "a registered asset loader with no calls is visible and has no numeric gameplay cost");
         }
@@ -364,33 +364,33 @@ internal static class Program
         };
         string summary = CaptureReport.Summary(result, options);
         string flatSummary = string.Join(" ", summary.Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
-        Check(flatSummary.Contains("Stutters: 5 in 10 s, about one every 2 s. A stutter is a frame that took more than " +
-            "twice as long as the frames just before and after it."), "the stutter count states its definition");
-        Check(summary.Contains("Vittles 1.0.64  0.054 ms/frame   below threshold, listed for stutters"),
-            "a mod under the threshold is listed when it caused stutters");
         string[] lines = summary.Replace("\r\n", "\n").Split('\n');
-        int causes = Array.IndexOf(lines, "  Cause               Stutters  Mod code ms  When");
-        Check(causes >= 0 && lines[causes + 1] == "  " + new string('─', lines[causes].Length - 2),
-            "the stutter causes are a table with an underlined header");
-        Check(lines.Contains("  Vittles 1.0.64             3         18.0  every 3 s from 0:01 to 0:08"),
-            "a mod's stutters show their size and steady interval on one row");
-        Check(lines.Contains("  Garbage collection         1            -") && lines.Contains("  Game or rendering          1            -"),
-            "stutters without a mod culprit are split by garbage collection");
-        int listedRows = Array.IndexOf(lines, "  At    Frame ms  Usual ms  Game ms  Render ms  GC   Mod code ms");
+        Check(lines.Contains("Stutters   5 (1 during garbage collection)") &&
+            lines.Contains("See the README for details on how to read these numbers.") &&
+            !summary.Contains("A stutter is a frame"),
+            "the summary gives the stutter count in one line and leaves the explanations to the README");
+        Check(!lines.Any(line => line.StartsWith("  Vittles 1.0.64  ")) && lines.Contains("  3 mods                   < 0.1"),
+            "a mod under the threshold is not listed with a figure, even when it caused stutters");
+        CaptureResult unhooked = Result(profiler);
+        unhooked.Main = new ProfilerAccumulator(frequency: 1_000_000).SnapshotSession();
+        string[] frameLines = CaptureReport.Summary(unhooked, options).Replace("\r\n", "\n").Split('\n');
+        Check(frameLines.Contains("Frames detail: no mod times recorded.") &&
+            frameLines.Contains("  0:01      30.0   10.0  -") && frameLines.Contains("  0:09      25.0   10.0  garbage collection"),
+            "a Frames run shows its stutters without naming mods");
+        int listedRows = Array.IndexOf(lines, "  Stutter  Frame  Usual  Most of it");
         Check(listedRows >= 0 && lines[listedRows + 1] == "  " + new string('─', lines[listedRows].Length - 2) &&
-            lines.Contains("  0:01      30.0      10.0      4.0       26.0  no   Vittles 18.0") &&
-            lines.Contains("  0:09      25.0      10.0      4.0       21.0  yes  -"),
-            "each stutter is one row with its time, split, garbage collection and mod code");
+            lines.Contains("  0:01      30.0   10.0  Vittles 1.0.64 18.0") &&
+            lines.Contains("  0:09      25.0   10.0  garbage collection") &&
+            lines.Contains("  0:09      25.0   10.0  game or rendering"),
+            "each stutter is one row with its time, usual frame and what took most of it");
         Check(!summary.Contains("VittlesPlugin.Update") &&
             CaptureReport.Details(result).Contains("  0:01      30.0  Vittles 18.0 (VittlesPlugin.Update)"),
             "stutter methods are kept for the details");
-        Check(summary.Contains("All other mods (2) were below 0.1 ms per frame in this test."),
+        int modRows = Array.IndexOf(lines, "  Mod code              ms/frame  of frame");
+        Check(modRows >= 0 && lines[modRows + 1] == "  " + new string('─', lines[modRows].Length - 2) &&
+            lines.Contains("  3 mods                   < 0.1"),
             "the remaining mods are summed up against the threshold");
-        Check(flatSummary.Contains("Time spent running each mod's code, for mods over 0.1 ms per frame. Objects a " +
-            "mod adds to the world are not included.") &&
-            flatSummary.Contains("Before reporting a mod's cost to its author, compare Frames runs with and without it " +
-                "in the same place."),
-            "the mod list says what it measures and how to check a mod before reporting it");
+
         Check(!summary.Contains("DETAILS FOR MOD AUTHORS") && CaptureReport.Text(result, options).Contains("DETAILS FOR MOD AUTHORS"),
             "the method tables are kept out of the summary");
 
@@ -401,13 +401,13 @@ internal static class Program
         undetailed.UnrecordedStutters = 3;
         CaptureResult counted = Result(profiler);
         counted.Frames = undetailed;
-        Check(CaptureReport.Summary(counted, options).Contains("Stutters: 3 in 10 s"),
+        Check(CaptureReport.Summary(counted, options).Contains("Stutters   3"),
             "stutters counted without details still produce a report");
 
         options.ThresholdMs = 0.05;
-        Check(CaptureReport.Summary(result, options).Contains("for mods over 0.05 ms per frame") &&
-            CaptureReport.Summary(result, options).Contains("0.054 ms/frame    0.5% of frame,  1% of game phase"),
-            "a mod over the threshold is shown against the frame and the game phase");
+        Check(CaptureReport.Summary(result, options).Contains("  Vittles 1.0.64           0.054      0.5%") &&
+            CaptureReport.Summary(result, options).Contains("  2 other mods            < 0.05"),
+            "a mod over the threshold is shown against the frame");
 
         string json = CaptureJson.SlowFrames(result.Main, frames, 1_000_000);
         Check(json.Contains("\"type\":\"stutters\",\"median_frame_ms\":10.25,\"multiplier\":2,\"unrecorded\":0") &&
@@ -449,7 +449,7 @@ internal static class Program
         string spreadText = string.Join(" ", CaptureReport.Summary(spreadResult, new ReportOptions())
             .Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
         Check(spread.QuarterLowTicks == 8_000 && spread.QuarterHighTicks == 14_000 &&
-            spreadText.Contains("The average frame in each quarter of the run was between 8.0 and 14.0 ms."),
+            spreadText.Contains("Range 8.0-14.0 ms between quarters of the run"),
             "the report shows how much the run varied within itself");
 
         var speedup = new ProfilerAccumulator(frequency: 1_000_000);
@@ -497,7 +497,7 @@ internal static class Program
         Check(RunSummary.Parse("not a run") == null, "text that is not a run summary is ignored");
         RunSummary saved = RunSummary.Parse("time=2026-12-16T10:25:00\nframes=100\nframe_ms=10.5\n");
         Check(saved != null && saved.MedianMs == 0 &&
-            RunHistory.SideBySide(new[] { saved }, 0.1).Contains("  Median frame ms     -"),
+            RunHistory.SideBySide(new[] { saved }, 0.1).Contains("  Range ms     -"),
             "a run saved by 0.2.0 shows its missing figures as dashes");
 
         string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "profiler-runs-" + Guid.NewGuid().ToString("N"));
@@ -509,46 +509,42 @@ internal static class Program
             var runs = RunHistory.Load(directory, 5);
             Check(runs.Count == 2 && runs[0].Name == newer.Name, "recent runs load newest first and unreadable ones are left out");
             string compare = RunHistory.Compare(runs, 0.1);
-            Check(compare.Contains("15 Dec 21:17  Boundary      9.6 ms      4.8 ms   1.10 ms         4   450     2") &&
-                compare.Contains("15 Dec 21:10  Frames        8.3 ms      3.5 ms         -         4    60     1"),
-                "runs are listed side by side");
+            string[] lines = compare.Replace("\r\n", "\n").Split('\n');
+            Check(lines.Contains("  15 Dec 21:17   Boundary  9.6*    9.1-10.1    4         2") &&
+                lines.Contains("  15 Dec 21:10   Frames    8.3     7.8-8.8     4         1") &&
+                lines.Contains(RunHistory.HookNote),
+                "runs are listed in one table, with hooked frame times marked");
             string flat = string.Join(" ", compare.Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            Check(flat.Contains("15 Dec 21:10 to 15 Dec 21:17: Added Kemy's Furniture 1.7.1; updated Sailwind Console 1.1.1 to 1.1.2.") &&
-                flat.Contains("Stutters 4 to 4, garbage collections 60 to 450.") &&
-                flat.Contains("Frame times are not compared because the runs used different Detail settings (Frames, " +
-                    "Boundary); the 15 Dec 21:17 run includes about 0.21 ms of profiler hooks per frame.") &&
-                !flat.Contains("Average frame +"),
+            Check(flat.Contains("21:10 \u2192 21:17 not compared, different Detail \u00b7 added Kemy's Furniture 1.7.1 \u00b7 " +
+                    "updated Sailwind Console 1.1.1 to 1.1.2") && !flat.Contains("+1.3 ms"),
                 "the comparison names mod changes and does not compare frame times across Detail settings");
             RunSummary earliest = Run("profile-20261215-210500", 5, "Frames", 8.0, 3.4, 58);
             RunSummary later = Run("profile-20261215-212000", 20, "Frames", 9.8, 4.4, 61);
             string sameDetail = string.Join(" ", RunHistory.Compare(new[] { later, older, earliest }, 0.1)
                 .Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            Check(sameDetail.Contains("Average frame +0.3 ms (within the variation inside the runs), game phase +0.1 ms") &&
-                sameDetail.Contains("Average frame +1.5 ms, game phase +0.9 ms") &&
-                sameDetail.Contains("Console 1.1.1. Average frame +1.5 ms") &&
-                sameDetail.Contains("Repeat these runs, alternating with and without the mod change, before putting a difference down to a mod."),
+            Check(sameDetail.Contains("21:05 \u2192 21:10 +0.3 ms, within range") &&
+                sameDetail.Contains("21:10 \u2192 21:20 +1.5 ms \u00b7 removed Sailwind") &&
+                !sameDetail.Contains(RunHistory.HookNote.Trim()),
                 "frame differences smaller than each run's own variation are labelled");
-            Check(!compare.Contains("Mod code:"), "mod costs are compared only between runs that both timed mods");
-            string[] lines = compare.Replace("\r\n", "\n").Split('\n');
+            Check(!compare.Contains("Furniture +") && !compare.Contains("1.1.2 +"), "mod costs are compared only between runs that both timed mods");
             Check(lines[0] == "For the most accurate results, compare profiler runs taken in the same place doing the same activities" &&
                 !compare.Contains("Repeat runs"), "the comparison advice comes first");
-            int header = Array.FindIndex(lines, line => line.StartsWith("  When "));
+            int header = Array.FindIndex(lines, line => line.StartsWith("  Run "));
             Check(header >= 0 && lines[header + 1] == "  " + new string('─', lines[header].Length - 2),
                 "the comparison table header is underlined");
 
             string side = RunHistory.SideBySide(new[] { older, newer }, 0.1);
             string[] sideLines = side.Replace("\r\n", "\n").Split('\n');
-            int sideHeader = Array.IndexOf(sideLines, "                      15 Dec 21:10  15 Dec 21:17");
+            int sideHeader = Array.IndexOf(sideLines, "               15 Dec 21:10  15 Dec 21:17");
             Check(sideHeader >= 0 && sideLines[sideHeader + 1] == "  " + new string('─', sideLines[sideHeader].Length - 2) &&
-                sideLines.Contains("  Detail              Frames        Boundary") &&
-                sideLines.Contains("  Median frame ms     8.1           9.4 *") &&
-                sideLines.Contains("  Worst frame ms      38.3          39.6 *") &&
-                sideLines.Contains("  Quarter averages ms 7.8-8.8       9.1-10.1 *") &&
-                side.Contains("* includes the profiler's timing hooks, shown in Profiler hooks ms") &&
-                !side.Contains("Slowest") && !side.Contains("percentile") && !side.Contains("Graphics quality") &&
-                !side.Contains("Stutter over") &&
-                sideLines.Contains("  Mod code ms         -             1.10") &&
-                sideLines.Contains("  Garbage collections 60            450"),
+                sideLines.Contains("  Detail       Frames        Boundary") &&
+                sideLines.Contains("  Frame ms     8.3           9.6*") &&
+                sideLines.Contains("  Range ms     7.8-8.8       9.1-10.1") &&
+                sideLines.Contains("  Mod code ms  -             1.10") &&
+                sideLines.Contains("  GC           60            450") &&
+                sideLines.Contains(RunHistory.HookNote) &&
+                !side.Contains("Median") && !side.Contains("Worst") && !side.Contains("Resolution") &&
+                !side.Contains("Game version") && !side.Contains("Seconds"),
                 "selected runs are shown side by side, one column each");
             Check(sideLines.Contains("  Kemy's Furniture    not loaded    1.06") && !side.Contains("Sailwind Console"),
                 "side by side lists mods over the threshold or missing from a run");

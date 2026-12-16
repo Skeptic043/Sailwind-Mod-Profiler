@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.4";
+        public const string Version = "0.2.5";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;

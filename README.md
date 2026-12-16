@@ -18,7 +18,17 @@ Install Sailwind Mod Profiler through [Sailwind Mod Synchronizer](https://github
 
 The profiler does nothing until you press `F3`. It then installs its timing hooks, which slows the game down for a moment, and starts recording once they are in place. A line in the top-left corner always shows what it is doing. Play the way you normally do, ideally where your game feels slow, until it stops by itself after two minutes or you press `F3` again. Press `F3` while it prepares to cancel.
 
-The results window opens when the capture finishes, and `Insert` shows or hides it again. `This run` shows the average frame time split into the game phase (scripts, physics and animation) and rendering, every mod that recorded more than 0.1 ms per frame with its share of the frame, and the stutters: when each happened, how long it took, which mod's code was most of it, if any, and whether a garbage collection ran in it. `Show details` adds the full tables of mods and methods for mod authors. `Compare` has two views: `Overview` lists your recent runs with the mods that were added, removed or updated between them, and `Side by side` puts up to four runs you choose next to each other, figure by figure and mod by mod. Click a line to mark it, which helps you follow a row across a wide table. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
+The results window opens when the capture finishes, and `Insert` shows or hides it again. `This run` shows the results of the last capture, and `Show details` adds the full tables of mods and methods for mod authors. `Compare` has two views: `Overview` lists your recent runs with what changed between them, and `Side by side` puts up to four runs you choose next to each other. Click a line to mark it, which helps you follow a row across a wide table. `Copy` puts the text on your clipboard and `Open folder` shows the saved reports.
+
+## Reading the results
+
+`Frame` is the average frame time and frame rate, split into `game` (scripts, physics and animation) and `render` (drawing the frame and everything after). `Range` is the average frame time in each quarter of the run, from lowest to highest, and shows how much the run varied by itself. A difference between two runs smaller than that range can come from what was on screen rather than from any mod, so `Compare` marks it as `within range`.
+
+`Mod code` is the time spent running each mod's code, in milliseconds per frame and as a share of the frame. Mods under 0.1 ms per frame are counted together. Objects a mod adds to the world, such as ships, sails or furniture, are not included, and work a mod causes inside the game's methods counts as game time. `Profiler hooks` is what measuring cost the run. Before reporting a mod's cost to its author, compare `Frames` runs with and without it in the same place, as described below.
+
+A stutter is a frame that took more than twice as long (the `StutterMultiplier` setting) as the frames just before and after it, so a stretch of lower frame rate is not counted as stutters. The table lists the ten longest. `Usual` is the frame time around it, and `Most of it` names the mod whose code was more than half of the extra time, or `garbage collection` or `game or rendering` when no mod was. `Frames` runs do not time mods, so they show `-` there unless a garbage collection ran.
+
+In `Compare`, frame times marked `*` come from a run with profiler hooks, which slow every frame a little, so they are not compared with `Frames` runs.
 
 ## What each Detail setting records
 
@@ -30,7 +40,7 @@ The `Detail` setting decides what a run measures, and runs with different settin
 
 `Boundary` and `Deep` only count code that runs inside a mod. Objects a mod adds to the world, such as ships, sails or furniture, cost time in the game's simulation and rendering instead, and so does work a mod does inside the game's methods. Only a `Frames` comparison shows that cost. Compare runs that use the same setting, because the hooks in `Boundary` and `Deep` runs slow every frame a little.
 
-To check one mod's whole cost, stand in the same place doing the same thing and record four `Frames` runs, alternating: one with the mod, two without it, then one with it again. Alternating evens out slow drift such as the time of day or weather changing. Each report gives the average frame for each quarter of the run, and `Compare` marks differences smaller than that spread as within the variation inside the runs, because those can come from what was on screen rather than from the mod. `Compare` only compares frame times between runs with the same `Detail` setting.
+To check one mod's whole cost, stand in the same place doing the same thing and record four `Frames` runs, alternating: one with the mod, two without it, then one with it again. Alternating evens out slow drift such as the time of day or weather changing. Treat a difference marked `within range` as no difference.
 
 ## Configuration
 

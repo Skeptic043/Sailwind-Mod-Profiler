@@ -795,6 +795,13 @@ internal static class Program
             side.Contains("  Rigidbodies  -             25/190") &&
             side.Contains("  Lights/Audio -             9 / 6"),
             "scene census persists in .run summaries and compares cleanly alongside older runs");
+
+        Check(Plugin.ValidateCaptureRequest(Detail.Deep, "") != null &&
+            Plugin.ValidateCaptureRequest(Detail.Deep, "   ") != null &&
+            Plugin.ValidateCaptureRequest(Detail.Deep, "MyMod") == null &&
+            Plugin.ValidateCaptureRequest(Detail.Boundary, "") == null &&
+            Plugin.ValidateCaptureRequest(Detail.Frames, "") == null,
+            "Deep detail requires at least one mod in Mods while Boundary and Frames allow empty Mods");
     }
 
     private static void Check(bool condition, string name)

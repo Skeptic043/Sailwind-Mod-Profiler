@@ -44,7 +44,7 @@ Settings are in `BepInEx/config/com.skeptic043.sailwind.modprofiler.cfg` after t
 | `ResultsKey` | `Insert` | Shows or hides the results window. |
 | `CaptureSeconds` | `120` | Stops a capture after this many seconds. `0` stops only with `ToggleKey`. |
 | `Detail` | `Boundary` | `Boundary` times mod entry points, `Deep` times every method in `Mods`, and `Frames` records frame times only with no hooks. |
-| `Mods` | empty | Comma-separated mod names or GUIDs to profile. Empty profiles every mod. |
+| `Mods` | empty | Comma-separated mod names or GUIDs to profile. Empty profiles every mod in `Boundary` (required for `Deep`). |
 | `StutterMultiplier` | `2` | A frame longer than this many times the frames just before and after it counts as a stutter. Applies to the next capture. |
 | `CaptureStartup` | `false` | Starts a capture as soon as the profiler loads, to include mod loading. |
 | `ReportThresholdMs` | `0.1` | Mods above this in milliseconds per frame are listed by name. |

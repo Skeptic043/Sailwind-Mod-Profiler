@@ -74,7 +74,7 @@ namespace SailwindModProfiler
                     new AcceptableValueRange<int>(0, 600)));
             detail = Config.Bind("Capture", "Detail", Detail.Boundary,
                 "Boundary times mod entry points and supported game-side callbacks. " +
-                "Deep times every method in the selected mods, or all mods, and takes longer to prepare. " +
+                "Deep times every method in the mods listed in Mods and takes longer to prepare. " +
                 "Frames records frame and game-phase times only, with no timing hooks, for comparing runs with a mod on and off. " +
                 "Applies to the next capture.");
             mods = Config.Bind("Capture", "Mods", "",
@@ -197,9 +197,21 @@ namespace SailwindModProfiler
             }
         }
 
+        internal static string ValidateCaptureRequest(Detail selectedDetail, string selectedMods) =>
+            selectedDetail == Detail.Deep && string.IsNullOrWhiteSpace(selectedMods)
+                ? "Deep detail requires listing one or two mods in the Mods setting."
+                : null;
+
         private void StartCapture(string reason)
         {
             if (recording) return;
+            string validationError = ValidateCaptureRequest(detail.Value, mods.Value);
+            if (validationError != null)
+            {
+                Notice(validationError);
+                Logger.LogWarning(validationError);
+                return;
+            }
             RuntimeBridge.SetStutterMultiplier(stutterMultiplier.Value);
             if (detail.Value == Detail.Frames)
             {

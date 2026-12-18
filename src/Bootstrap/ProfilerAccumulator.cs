@@ -204,6 +204,27 @@ namespace SailwindModProfiler.Runtime
         }
     }
 
+    internal enum TimelineCause
+    {
+        None,
+        GameOrRender,
+        GarbageCollection,
+        Mod
+    }
+
+    internal struct TimelineBucket
+    {
+        internal int StartFrame;
+        internal int EndFrame;
+        internal long StartTicks;
+        internal long EndTicks;
+        internal long AverageTicks;
+        internal long PeakTicks;
+        internal TimelineCause StutterCause;
+        internal int CulpritPlugin;
+        internal long StutterTicks;
+    }
+
     internal sealed class FrameStats
     {
         internal long Frames;
@@ -237,6 +258,8 @@ namespace SailwindModProfiler.Runtime
         internal double StutterMultiplier;
         // Stutters seen after the record limit was reached; they count in totals but have no details.
         internal int UnrecordedStutters;
+        // Post-capture timeline buckets across the run, computed once when the capture ends.
+        internal TimelineBucket[] Timeline = new TimelineBucket[0];
 
         internal long Percentile(double fraction) => FrameTimes.Percentile(fraction);
 
@@ -840,6 +863,7 @@ namespace SailwindModProfiler.Runtime
             JudgeStutters();
             stats.Stutters = judgedStutters;
             stats.UnrecordedStutters = Math.Max(0, judgedTotal - judgedStutters.Length);
+            stats.Timeline = BuildTimeline(frameLengths, judgedStutters, 120);
             Array.Copy(pluginFrameTicks, stats.PluginTicks, pluginCount);
             Array.Copy(pluginFrameExtraTicks, stats.PluginExtraTicks, pluginCount);
             Array.Copy(pluginFrameOverhead, stats.PluginOverhead, pluginCount);
@@ -847,6 +871,60 @@ namespace SailwindModProfiler.Runtime
             Array.Copy(pluginWorstTicks, stats.PluginWorstTicks, pluginCount);
             Array.Copy(pluginFrames, stats.PluginFrames, pluginCount);
             return stats;
+        }
+
+        internal static TimelineBucket[] BuildTimeline(IList<long> lengths, SlowFrame[] stutters, int maxBuckets)
+        {
+            if (lengths == null || lengths.Count == 0 || maxBuckets <= 0) return new TimelineBucket[0];
+            int count = lengths.Count;
+            int bucketCount = Math.Min(maxBuckets, count);
+            var buckets = new TimelineBucket[bucketCount];
+            long cumulative = 0;
+            for (int b = 0; b < bucketCount; b++)
+            {
+                int start = (int)((long)b * count / bucketCount);
+                int end = (int)((long)(b + 1) * count / bucketCount);
+                if (end <= start) end = Math.Min(count, start + 1);
+                long sum = 0;
+                long peak = 0;
+                long startTicks = cumulative;
+                for (int i = start; i < end; i++)
+                {
+                    long len = lengths[i];
+                    sum += len;
+                    if (len > peak) peak = len;
+                }
+                cumulative += sum;
+                buckets[b] = new TimelineBucket
+                {
+                    StartFrame = start,
+                    EndFrame = end,
+                    StartTicks = startTicks,
+                    EndTicks = cumulative,
+                    AverageTicks = sum / Math.Max(1, end - start),
+                    PeakTicks = peak,
+                    StutterCause = TimelineCause.None,
+                    CulpritPlugin = -1,
+                    StutterTicks = 0
+                };
+            }
+            if (stutters != null)
+            {
+                foreach (SlowFrame stutter in stutters)
+                {
+                    if (stutter.Index < 0 || stutter.Index >= count) continue;
+                    int b = (int)((long)stutter.Index * bucketCount / count);
+                    if (b >= bucketCount) b = bucketCount - 1;
+                    if (stutter.Ticks <= buckets[b].StutterTicks) continue;
+                    int culprit = CaptureReport.Culprit(stutter);
+                    buckets[b].StutterTicks = stutter.Ticks;
+                    buckets[b].CulpritPlugin = culprit;
+                    buckets[b].StutterCause = culprit >= 0 ? TimelineCause.Mod
+                        : stutter.Collections > 0 ? TimelineCause.GarbageCollection
+                        : TimelineCause.GameOrRender;
+                }
+            }
+            return buckets;
         }
 
         private CaptureSnapshot Snapshot(Counter[] methodCounters, Counter[] pluginCounters, long ownedTicks)

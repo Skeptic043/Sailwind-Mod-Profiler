@@ -41,7 +41,16 @@ namespace SailwindModProfiler
         internal double HookMs;
         internal int Collections;
         internal int Stutters;
+        // Optional one-shot scene counts (-1 when not recorded, such as in pre-0.2.6 runs).
+        internal int SceneClothActive = -1;
+        internal int SceneClothTotal = -1;
+        internal int SceneRbAwake = -1;
+        internal int SceneRbTotal = -1;
+        internal int SceneLights = -1;
+        internal int SceneAudio = -1;
         internal List<RunMod> Mods = new List<RunMod>();
+
+        internal bool HasSceneCensus => SceneRbTotal >= 0 || SceneClothTotal >= 0;
 
         internal string Label => Time.ToString("d MMM HH:mm", CultureInfo.InvariantCulture);
 
@@ -67,6 +76,15 @@ namespace SailwindModProfiler
             Put("hook_ms", Number(HookMs));
             Put("gc", Collections.ToString(CultureInfo.InvariantCulture));
             Put("stutters", Stutters.ToString(CultureInfo.InvariantCulture));
+            if (HasSceneCensus)
+            {
+                Put("scene_cloth", SceneClothActive.ToString(CultureInfo.InvariantCulture) + "/" +
+                    SceneClothTotal.ToString(CultureInfo.InvariantCulture));
+                Put("scene_rb", SceneRbAwake.ToString(CultureInfo.InvariantCulture) + "/" +
+                    SceneRbTotal.ToString(CultureInfo.InvariantCulture));
+                Put("scene_lights", SceneLights.ToString(CultureInfo.InvariantCulture));
+                Put("scene_audio", SceneAudio.ToString(CultureInfo.InvariantCulture));
+            }
             foreach (RunMod mod in Mods)
                 Put("mod", Clean(mod.Guid) + "\t" + Clean(mod.Name) + "\t" + Clean(mod.Version) + "\t" +
                     (mod.MsPerFrame.HasValue ? Number(mod.MsPerFrame.Value) : ""));
@@ -108,6 +126,14 @@ namespace SailwindModProfiler
                     case "hook_ms": run.HookMs = Real(value); break;
                     case "gc": int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Collections); break;
                     case "stutters": int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out run.Stutters); break;
+                    case "scene_cloth": ParsePair(value, out run.SceneClothActive, out run.SceneClothTotal); break;
+                    case "scene_rb": ParsePair(value, out run.SceneRbAwake, out run.SceneRbTotal); break;
+                    case "scene_lights":
+                        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lights)) run.SceneLights = lights;
+                        break;
+                    case "scene_audio":
+                        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int audio)) run.SceneAudio = audio;
+                        break;
                     case "mod":
                         string[] fields = value.Split('\t');
                         if (fields.Length < 4) break;
@@ -124,6 +150,21 @@ namespace SailwindModProfiler
 
         private static double Real(string value) =>
             double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? number : 0;
+
+        private static void ParsePair(string value, out int first, out int second)
+        {
+            first = -1;
+            second = -1;
+            if (string.IsNullOrEmpty(value)) return;
+            int slash = value.IndexOf('/');
+            if (slash <= 0 || slash + 1 >= value.Length) return;
+            if (int.TryParse(value.Substring(0, slash), NumberStyles.Integer, CultureInfo.InvariantCulture, out int a) &&
+                int.TryParse(value.Substring(slash + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int b))
+            {
+                first = a;
+                second = b;
+            }
+        }
 
         private static string Clean(string value) =>
             (value ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
@@ -178,28 +219,44 @@ namespace SailwindModProfiler
             if (runs.Count > 1)
             {
                 text.AppendLine();
+                text.AppendLine("Changes between runs");
                 for (int i = 0; i + 1 < runs.Count; i++)
                 {
                     RunSummary newer = runs[i];
                     RunSummary older = runs[i + 1];
-                    var parts = new List<string>();
+                    var items = new List<string>();
                     // Timing hooks slow every frame, so frame times are only compared between runs with the same Detail.
                     if (older.Detail == newer.Detail)
                     {
                         double change = newer.FrameMs - older.FrameMs;
                         double variation = Math.Max(older.QuarterHighMs - older.QuarterLowMs,
                             newer.QuarterHighMs - newer.QuarterLowMs);
-                        parts.Add(Signed(change) + (variation > 0 && Math.Abs(change) <= variation ? ", within range" : ""));
+                        string span = string.Format(CultureInfo.InvariantCulture, "({0:0.0} \u2192 {1:0.0} ms)",
+                            older.FrameMs, newer.FrameMs);
+                        string suffix = variation > 0 && Math.Abs(change) <= variation ? ", within range" : "";
+                        string summary = Math.Abs(change) < 0.05
+                            ? "Frame time: unchanged " + span
+                            : "Frame time: " + Signed(change) + (change < 0 ? " faster " : " slower ") + span + suffix;
+                        items.Add(summary);
                     }
-                    else parts.Add("not compared, different Detail");
-                    string mods = ModChanges(older, newer);
-                    parts.Add(mods.Length == 0 ? "no mod changes" : mods);
-                    parts.AddRange(CostChanges(older, newer, thresholdMs));
-                    if (older.Resolution != newer.Resolution) parts.Add("resolution differs");
-                    if (older.GameVersion != newer.GameVersion) parts.Add("game version differs");
-                    text.AppendLine(Runtime.CaptureReport.Wrap(string.Join(" \u00b7 ", parts.ToArray()),
-                        "  " + older.Label.Substring(older.Label.Length - 5) + " \u2192 " +
-                            newer.Label.Substring(newer.Label.Length - 5) + "   ", new string(' ', 18)));
+                    else
+                    {
+                        items.Add("Detail changed: " + older.Detail + " \u2192 " + newer.Detail +
+                            " (frame times not compared across Detail modes)");
+                    }
+                    List<string> mods = ModChanges(older, newer);
+                    if (mods.Count == 0) items.Add("no mod changes");
+                    else items.AddRange(mods);
+                    items.AddRange(CostChanges(older, newer, thresholdMs));
+                    if (older.Resolution != newer.Resolution) items.Add("resolution differs");
+                    if (older.GameVersion != newer.GameVersion) items.Add("game version differs");
+
+                    string newerStamp = older.Time.Date == newer.Time.Date
+                        ? newer.Time.ToString("HH:mm", CultureInfo.InvariantCulture)
+                        : newer.Label;
+                    text.AppendLine("  " + older.Label + " \u2192 " + newerStamp);
+                    foreach (string item in items)
+                        text.AppendLine("    - " + item);
                 }
             }
             if (runs.Any(Hooked)) text.AppendLine(HookNote);
@@ -210,7 +267,7 @@ namespace SailwindModProfiler
 
         internal const string Advice =
             "For the most accurate results, compare profiler runs taken in the same place doing the same activities";
-        internal const string HookNote = "  * has profiler hooks, so not compared with Frames runs";
+        internal const string HookNote = "  * includes profiler hook overhead, so compare frame times only with runs of the same Detail";
         internal const int MostSideBySide = 4;
 
         // The selected runs in columns, oldest first, with the mods that differ between them.
@@ -236,6 +293,18 @@ namespace SailwindModProfiler
             text.AppendLine(Row("GC", run => run.Collections.ToString(CultureInfo.InvariantCulture)));
             text.AppendLine(Row("Mod code ms", run => run.ModMs.HasValue ? Figure(run.ModMs.Value, 2) : "-"));
             text.AppendLine(Row("Hooks ms", run => Figure(run.HookMs, 2)));
+            if (runs.Any(run => run.HasSceneCensus))
+            {
+                text.AppendLine(Row("Cloth", run => run.SceneClothTotal >= 0
+                    ? run.SceneClothActive.ToString(CultureInfo.InvariantCulture) + "/" +
+                        run.SceneClothTotal.ToString(CultureInfo.InvariantCulture) : "-"));
+                text.AppendLine(Row("Rigidbodies", run => run.SceneRbTotal >= 0
+                    ? run.SceneRbAwake.ToString(CultureInfo.InvariantCulture) + "/" +
+                        run.SceneRbTotal.ToString(CultureInfo.InvariantCulture) : "-"));
+                text.AppendLine(Row("Lights/Audio", run => run.HasSceneCensus
+                    ? Math.Max(0, run.SceneLights).ToString(CultureInfo.InvariantCulture) + " / " +
+                        Math.Max(0, run.SceneAudio).ToString(CultureInfo.InvariantCulture) : "-"));
+            }
 
             // Mods over the threshold in any run, and mods some runs did not load.
             Dictionary<string, RunMod>[] indexes = runs.Select(Index).ToArray();
@@ -278,7 +347,7 @@ namespace SailwindModProfiler
                 run.QuarterHighMs.ToString("0.0", CultureInfo.InvariantCulture)
             : "-";
 
-        private static string ModChanges(RunSummary older, RunSummary newer)
+        private static List<string> ModChanges(RunSummary older, RunSummary newer)
         {
             Dictionary<string, RunMod> before = Index(older);
             Dictionary<string, RunMod> after = Index(newer);
@@ -290,7 +359,102 @@ namespace SailwindModProfiler
             if (added.Length != 0) parts.Add("added " + string.Join(", ", added));
             if (removed.Length != 0) parts.Add("removed " + string.Join(", ", removed));
             if (updated.Length != 0) parts.Add("updated " + string.Join(", ", updated));
-            return string.Join(" \u00b7 ", parts.ToArray());
+            return parts;
+        }
+
+        // Builds a stacked frame-breakdown bar for a saved run summary, using the same buckets as This run.
+        internal static Runtime.BreakdownBar BuildBar(RunSummary run, double thresholdMs)
+        {
+            if (run == null || run.FrameMs <= 0)
+                return new Runtime.BreakdownBar { Title = run?.Label ?? "", TotalMs = 0 };
+
+            bool hooked = run.ModMs.HasValue;
+            bool hasGamePhase = run.GamePhaseMs > 0;
+            double renderMs = hasGamePhase ? Math.Max(0, run.FrameMs - run.GamePhaseMs) : 0;
+            var segments = new List<Runtime.BreakdownSegment>();
+            double listedModMs = 0;
+            double otherModMs = 0;
+            double hookMs = 0;
+
+            if (hooked)
+            {
+                foreach (RunMod mod in run.Mods
+                    .Where(m => m.MsPerFrame.HasValue && m.MsPerFrame.Value > thresholdMs)
+                    .OrderByDescending(m => m.MsPerFrame.Value))
+                {
+                    double ms = mod.MsPerFrame.Value;
+                    listedModMs += ms;
+                    segments.Add(new Runtime.BreakdownSegment
+                    {
+                        Label = mod.Name,
+                        Key = mod.Guid,
+                        MsPerFrame = ms,
+                        Kind = Runtime.BreakdownKind.Mod
+                    });
+                }
+
+                otherModMs = Math.Max(0, run.ModMs.Value - listedModMs);
+                if (otherModMs >= 0.0005)
+                {
+                    segments.Add(new Runtime.BreakdownSegment
+                    {
+                        Label = "Other mods",
+                        Key = "__other_mods__",
+                        MsPerFrame = otherModMs,
+                        Kind = Runtime.BreakdownKind.OtherMods
+                    });
+                }
+
+                hookMs = Math.Max(0, run.HookMs);
+                if (hookMs >= 0.0005)
+                {
+                    segments.Add(new Runtime.BreakdownSegment
+                    {
+                        Label = "Profiler hooks",
+                        Key = "__hooks__",
+                        MsPerFrame = hookMs,
+                        Kind = Runtime.BreakdownKind.Hooks
+                    });
+                }
+            }
+
+            double accountedModAndHooks = listedModMs + otherModMs + hookMs;
+            double gameRemainderMs = hasGamePhase
+                ? Math.Max(0, run.GamePhaseMs - accountedModAndHooks)
+                : Math.Max(0, run.FrameMs - accountedModAndHooks);
+
+            if (gameRemainderMs >= 0.0005 || segments.Count == 0)
+            {
+                segments.Add(new Runtime.BreakdownSegment
+                {
+                    Label = hooked ? "Game (other)" : "Game",
+                    Key = "__game__",
+                    MsPerFrame = gameRemainderMs,
+                    Kind = Runtime.BreakdownKind.Game
+                });
+            }
+
+            if (hasGamePhase && renderMs >= 0.0005)
+            {
+                segments.Add(new Runtime.BreakdownSegment
+                {
+                    Label = "Render",
+                    Key = "__render__",
+                    MsPerFrame = renderMs,
+                    Kind = Runtime.BreakdownKind.Render
+                });
+            }
+
+            double sum = segments.Sum(s => s.MsPerFrame);
+            if (sum <= 0) sum = run.FrameMs;
+            foreach (Runtime.BreakdownSegment seg in segments) seg.Share = seg.MsPerFrame / sum;
+
+            return new Runtime.BreakdownBar
+            {
+                Title = string.Format(CultureInfo.InvariantCulture, "{0} {1}", run.Label, run.Detail),
+                TotalMs = run.FrameMs,
+                Segments = segments.ToArray()
+            };
         }
 
         // Mods whose recorded time changed by more than the report threshold, in runs that both timed mods.

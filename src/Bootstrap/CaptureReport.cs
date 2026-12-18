@@ -17,6 +17,8 @@ namespace SailwindModProfiler.Runtime
         internal int ProfiledMods;
         // GUIDs of the mods this capture hooked; others can have figures left from an earlier capture.
         internal HashSet<string> ProfiledGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Optional one-shot scene snapshot captured when the run ends.
+        internal SceneCensusSnapshot Census;
     }
 
     internal sealed class ReportOptions
@@ -71,6 +73,7 @@ namespace SailwindModProfiler.Runtime
             int collected = frames.Stutters.Count(frame => frame.Collections > 0);
             Line("Stutters   {0}{1}", stutterCount == 0 ? "none" : stutterCount.ToString(CultureInfo.InvariantCulture),
                 collected > 0 ? " (" + collected + " during garbage collection)" : "");
+            if (result.Census != null) Line("Scene      {0}", result.Census.SummaryLine());
             text.AppendLine();
 
             bool hooked = main.Cost.Measured || main.Plugins.Any(plugin => plugin.Calls > 0);
@@ -135,7 +138,7 @@ namespace SailwindModProfiler.Runtime
             return assigned;
         }
 
-        private static int Culprit(SlowFrame frame)
+        internal static int Culprit(SlowFrame frame)
         {
             if (frame.Plugins.Length == 0) return -1;
             long extra = Math.Max(1, frame.Ticks - frame.UsualTicks);
@@ -241,7 +244,7 @@ namespace SailwindModProfiler.Runtime
         }
 
         // The tables behind the summary: every timed mod and method, sampling and background threads.
-        internal static string Details(CaptureResult result)
+        internal static string Details(CaptureResult result, int? filterPlugin = null)
         {
             CaptureSnapshot main = result.Main;
             CaptureSnapshot background = result.Background;
@@ -271,6 +274,7 @@ namespace SailwindModProfiler.Runtime
             if (!timed)
             {
                 text.AppendLine("No timing hooks, so the figures above are free of profiler overhead.");
+                AppendCensus();
                 return text.ToString();
             }
 
@@ -308,20 +312,37 @@ namespace SailwindModProfiler.Runtime
             }
 
             const string MethodHeader = "  ms/frame  total ms  average us    max ms       calls  mod: method";
-            text.AppendLine("METHODS BY TOTAL TIME (each includes the methods it calls)");
+            string filterSuffix = filterPlugin.HasValue && filterPlugin.Value >= 0 && filterPlugin.Value < main.PluginNames.Length
+                ? " (filtered to " + main.PluginNames[filterPlugin.Value] + ")" : "";
+            int[] FilterMethods(CaptureSnapshot capture, bool byMaximum, int limit)
+            {
+                if (!filterPlugin.HasValue) return CaptureJson.Rank(capture, byMaximum, limit);
+                int target = filterPlugin.Value;
+                var measured = Enumerable.Range(0, capture.Methods.Length)
+                    .Where(index => capture.Methods[index].Calls > 0 && capture.MethodPlugins[index] == target);
+                return (byMaximum
+                        ? measured.OrderByDescending(index => capture.Methods[index].Maximum)
+                            .ThenByDescending(index => capture.Methods[index].Ticks)
+                        : measured.OrderByDescending(index => capture.NetTicks(index))
+                            .ThenByDescending(index => capture.Methods[index].Maximum))
+                    .Take(limit)
+                    .ToArray();
+            }
+
+            text.AppendLine("METHODS BY TOTAL TIME (each includes the methods it calls)" + filterSuffix);
             text.AppendLine(MethodHeader);
-            foreach (int method in CaptureJson.Rank(main, false, 30)) MethodLine(main, method);
+            foreach (int method in FilterMethods(main, false, 30)) MethodLine(main, method);
             text.AppendLine();
 
-            text.AppendLine("METHODS BY SLOWEST RECORDED CALL");
+            text.AppendLine("METHODS BY SLOWEST RECORDED CALL" + filterSuffix);
             text.AppendLine(MethodHeader);
-            foreach (int method in CaptureJson.Rank(main, true, 15)) MethodLine(main, method);
+            foreach (int method in FilterMethods(main, true, 15)) MethodLine(main, method);
 
-            int[] workers = CaptureJson.Rank(background, false, 15);
+            int[] workers = FilterMethods(background, false, 15);
             if (workers.Length != 0)
             {
                 text.AppendLine();
-                text.AppendLine("BACKGROUND THREADS (wall time on audio and worker threads, not frame cost)");
+                text.AppendLine("BACKGROUND THREADS (wall time on audio and worker threads, not frame cost)" + filterSuffix);
                 text.AppendLine(MethodHeader);
                 foreach (int method in workers) MethodLine(background, method);
             }
@@ -339,7 +360,18 @@ namespace SailwindModProfiler.Runtime
 
             SamplingSection(main, "MAIN THREAD");
             SamplingSection(background, "BACKGROUND THREADS");
+            AppendCensus();
             return text.ToString();
+
+            void AppendCensus()
+            {
+                if (result.Census == null || result.Census.TopPhysicsRoots == null || result.Census.TopPhysicsRoots.Length == 0)
+                    return;
+                text.AppendLine();
+                text.AppendLine("SCENE CENSUS (top root objects by rigidbody count)");
+                foreach (SceneRootCount root in result.Census.TopPhysicsRoots)
+                    Line("  {0,5}  {1}", root.Rigidbodies, root.Name);
+            }
 
             void MethodLine(CaptureSnapshot capture, int method)
             {

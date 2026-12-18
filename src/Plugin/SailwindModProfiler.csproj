@@ -17,6 +17,7 @@
     <Compile Include="..\Bootstrap\EarlyProfiler.cs" Link="Runtime\EarlyProfiler.cs" />
     <Compile Include="..\Bootstrap\Instrumentation.cs" Link="Runtime\Instrumentation.cs" />
     <Compile Include="..\Bootstrap\CaptureReport.cs" Link="Runtime\CaptureReport.cs" />
+    <Compile Include="..\Bootstrap\CaptureVisuals.cs" Link="Runtime\CaptureVisuals.cs" />
     <Compile Include="..\Bootstrap\ProfilerAccumulator.cs" Link="Runtime\ProfilerAccumulator.cs" />
     <Compile Include="..\Bootstrap\RuntimeBridge.cs" Link="Runtime\RuntimeBridge.cs" />
   </ItemGroup>
@@ -29,5 +30,7 @@
     <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(GameManagedDir)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(GameManagedDir)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(GameManagedDir)\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ClothModule"><HintPath>$(GameManagedDir)\UnityEngine.ClothModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(GameManagedDir)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

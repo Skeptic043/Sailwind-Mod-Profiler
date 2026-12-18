@@ -35,7 +35,7 @@ namespace SailwindModProfiler
     {
         public const string Guid = EarlyProfiler.PluginGuid;
         public const string PluginName = "Sailwind Mod Profiler";
-        public const string Version = "0.2.5";
+        public const string Version = "0.2.8";
 
         private ConfigEntry<bool> captureStartup;
         private ConfigEntry<KeyCode> toggleKey;
@@ -47,6 +47,7 @@ namespace SailwindModProfiler
         private ConfigEntry<bool> showResults;
         private ConfigEntry<bool> writeReportFile;
         private ConfigEntry<int> compareRuns;
+        private ConfigEntry<float> uiScale;
         private ConfigEntry<KeyCode> resultsKey;
         // True while a capture is recording; the files are written when it stops.
         private bool recording;
@@ -93,10 +94,13 @@ namespace SailwindModProfiler
                 "A small summary of every run is kept under BepInEx/SailwindModProfiler/Runs either way, for comparing runs.");
             compareRuns = Config.Bind("Results", "CompareRuns", 5,
                 new ConfigDescription("How many recent runs the Compare tab shows.", new AcceptableValueRange<int>(2, 20)));
+            uiScale = Config.Bind("Results", "UiScale", 1f,
+                new ConfigDescription("Text and chart scale for the results window.", new AcceptableValueRange<float>(0.75f, 1.75f)));
             resultsKey = Config.Bind("Controls", "ResultsKey", KeyCode.Insert,
                 "Show or hide the results window.");
             reportThreshold.SettingChanged += (sender, args) => RefreshResults();
             compareRuns.SettingChanged += (sender, args) => RefreshResults();
+            uiScale.SettingChanged += (sender, args) => ApplyUiScale();
 
             EarlyProfiler.Initialize();
             RuntimeBridge.SetMainThread(Thread.CurrentThread.ManagedThreadId);
@@ -280,8 +284,10 @@ namespace SailwindModProfiler
             try
             {
                 CaptureResult result = RuntimeBridge.Result();
+                result.Census = SceneCensus.Capture();
                 BepInEx.PluginInfo[] loaded = LoadedPlugins();
                 lastResult = result;
+                visuals.ClearSelection();
                 lastOptions = new ReportOptions
                 {
                     Title = PluginName + " " + Version + ", " +
@@ -320,6 +326,7 @@ namespace SailwindModProfiler
                             output.WriteLine(RuntimeBridge.HotspotsJson());
                             output.WriteLine(RuntimeBridge.SlowFramesJson());
                             if (sailCapture != null) output.WriteLine(sailCapture.Json(Escape));
+                            if (result.Census != null) output.WriteLine(SceneCensus.Json(result.Census, Escape));
                             output.WriteLine("{\"type\":\"end\",\"reason\":\"" + Escape(reason) + "\"}");
                         }
                         File.WriteAllText(path + ".txt", summary + Environment.NewLine + lastLoadedList +
@@ -388,6 +395,15 @@ namespace SailwindModProfiler
                 Collections = frames.Collections,
                 Stutters = frames.Stutters.Length + frames.UnrecordedStutters
             };
+            if (result.Census != null)
+            {
+                run.SceneClothActive = result.Census.ActiveCloth;
+                run.SceneClothTotal = result.Census.TotalCloth;
+                run.SceneRbAwake = result.Census.AwakeRigidbodies;
+                run.SceneRbTotal = result.Census.TotalRigidbodies;
+                run.SceneLights = result.Census.ActiveLights;
+                run.SceneAudio = result.Census.PlayingAudio;
+            }
             foreach (BepInEx.PluginInfo info in loaded)
             {
                 if (info.Metadata.GUID == Guid) continue;
@@ -444,16 +460,37 @@ namespace SailwindModProfiler
         private bool freedCursor;
         private GUIStyle textStyle;
         private GUIStyle windowStyle;
+        private GUIStyle toolbarButtonStyle;
+        private GUIStyle toolbarToggleStyle;
+        private GUIStyle toolbarLabelStyle;
+        private float styledUiScale;
         private float lineHeight;
         private float charWidth;
+        private readonly ResultsVisuals visuals = new ResultsVisuals();
+
+        private float CurrentUiScale => Mathf.Clamp(uiScale != null ? uiScale.Value : 1f, 0.75f, 1.75f);
+
+        private void ApplyUiScale()
+        {
+            textStyle = null;
+            lineHeight = 0;
+            fittedColumns = 0;
+            if (windowOpen) ResizeWindow();
+        }
+
+        private void ResizeWindow()
+        {
+            float scale = CurrentUiScale;
+            float width = Mathf.Min(Mathf.Round(1000f * scale), Screen.width - 40);
+            float height = Mathf.Min(Mathf.Round(760f * scale), Screen.height - 40);
+            windowRect = new Rect((Screen.width - width) / 2, (Screen.height - height) / 2, width, height);
+        }
 
         private void OpenWindow()
         {
             windowOpen = true;
             RefreshResults();
-            float width = Mathf.Min(1000, Screen.width - 40);
-            float height = Mathf.Min(760, Screen.height - 40);
-            windowRect = new Rect((Screen.width - width) / 2, (Screen.height - height) / 2, width, height);
+            ResizeWindow();
             scroll = Vector2.zero;
             FreeCursor();
         }
@@ -487,11 +524,14 @@ namespace SailwindModProfiler
             if (lastResult != null)
             {
                 lastOptions.ThresholdMs = reportThreshold.Value;
+                visuals.SetCapture(lastResult, lastOptions, false);
                 summaryText = CaptureReport.Summary(lastResult, lastOptions);
-                detailsText = lastLoadedList + CaptureReport.Details(lastResult) + sailText;
+                int? filter = visuals.SelectedPlugin >= 0 ? (int?)visuals.SelectedPlugin : null;
+                detailsText = lastLoadedList + CaptureReport.Details(lastResult, filter) + sailText;
             }
             else
             {
+                visuals.SetCapture(null, null, true);
                 summaryText = "No capture in this session yet. Press " + toggleKey.Value + " to start one.";
                 detailsText = "";
             }
@@ -505,12 +545,15 @@ namespace SailwindModProfiler
                     chosenRuns.Clear();
                     foreach (RunSummary run in runs.Take(2)) chosenRuns.Add(run.Name);
                 }
-                compareText = RunHistory.Compare(runs.Take(compareRuns.Value).ToList(), reportThreshold.Value);
-                sideText = RunHistory.SideBySide(runs.Where(run => chosenRuns.Contains(run.Name)).ToList(),
-                    reportThreshold.Value);
+                var overviewRuns = runs.Take(compareRuns.Value).ToList();
+                var sideRuns = runs.Where(run => chosenRuns.Contains(run.Name)).OrderBy(run => run.Time).ToList();
+                compareText = RunHistory.Compare(overviewRuns, reportThreshold.Value);
+                sideText = RunHistory.SideBySide(sideRuns, reportThreshold.Value);
+                visuals.SetCompareRuns(sideBySide ? sideRuns : overviewRuns, reportThreshold.Value);
             }
             catch (Exception error)
             {
+                visuals.SetCompareRuns(null, reportThreshold.Value);
                 compareText = sideText = "Earlier runs could not be read: " + error.GetBaseException().Message;
             }
         }
@@ -536,19 +579,27 @@ namespace SailwindModProfiler
 
         private void DrawResults()
         {
-            if (textStyle == null)
+            float scale = CurrentUiScale;
+            if (textStyle == null || Mathf.Abs(styledUiScale - scale) >= 0.01f)
             {
+                styledUiScale = scale;
                 var background = new Texture2D(1, 1);
                 background.SetPixel(0, 0, new Color(0.08f, 0.09f, 0.11f, 0.97f));
                 background.Apply();
-                windowStyle = new GUIStyle(GUI.skin.window) { fontSize = 15 };
+                int titleSize = Mathf.Max(11, Mathf.RoundToInt(15f * scale));
+                int bodySize = Mathf.Max(10, Mathf.RoundToInt(14f * scale));
+                int buttonSize = Mathf.Max(10, Mathf.RoundToInt(13f * scale));
+                windowStyle = new GUIStyle(GUI.skin.window) { fontSize = titleSize };
                 windowStyle.normal.background = background;
                 windowStyle.onNormal.background = background;
                 windowStyle.normal.textColor = Color.white;
                 windowStyle.onNormal.textColor = Color.white;
+                toolbarButtonStyle = new GUIStyle(GUI.skin.button) { fontSize = buttonSize };
+                toolbarToggleStyle = new GUIStyle(GUI.skin.toggle) { fontSize = buttonSize };
+                toolbarLabelStyle = new GUIStyle(GUI.skin.label) { fontSize = buttonSize, alignment = TextAnchor.MiddleCenter };
                 textStyle = new GUIStyle(GUI.skin.label)
                 {
-                    fontSize = 14, wordWrap = false, richText = false, clipping = TextClipping.Clip,
+                    fontSize = bodySize, wordWrap = false, richText = false, clipping = TextClipping.Clip,
                     // Centred in its row, so the text sits inside the hover and mark bars drawn behind it.
                     alignment = TextAnchor.MiddleLeft,
                     margin = new RectOffset(0, 0, 0, 0), padding = new RectOffset(0, 0, 0, 0)
@@ -556,42 +607,61 @@ namespace SailwindModProfiler
                 textStyle.normal.textColor = new Color(0.92f, 0.92f, 0.92f);
                 // Columns line up only in a fixed-width font; the first one installed is used.
                 textStyle.font = Font.CreateDynamicFontFromOSFont(new[]
-                    { "Consolas", "Cascadia Mono", "Courier New", "Lucida Console", "DejaVu Sans Mono", "Liberation Mono" }, 14);
+                    { "Consolas", "Cascadia Mono", "Courier New", "Lucida Console", "DejaVu Sans Mono", "Liberation Mono" }, bodySize);
+                lineHeight = 0;
+                fittedColumns = 0;
             }
             windowRect = GUI.Window(WindowId, windowRect, DrawWindow, PluginName, windowStyle);
         }
 
         private void DrawWindow(int id)
         {
+            float scale = CurrentUiScale;
             GUILayout.Space(6);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(windowTab == 0, "This run", GUI.skin.button, GUILayout.Width(110))) SwitchTab(0, sideBySide);
-            if (GUILayout.Toggle(windowTab == 1, "Compare", GUI.skin.button, GUILayout.Width(110))) SwitchTab(1, sideBySide);
-            GUILayout.Space(12);
-            if (windowTab == 0) showDetails = GUILayout.Toggle(showDetails, " Show details");
+            if (GUILayout.Toggle(windowTab == 0, "This run", toolbarButtonStyle, GUILayout.Width(Mathf.Round(100f * scale)))) SwitchTab(0, sideBySide);
+            if (GUILayout.Toggle(windowTab == 1, "Compare", toolbarButtonStyle, GUILayout.Width(Mathf.Round(100f * scale)))) SwitchTab(1, sideBySide);
+            GUILayout.Space(10);
+            if (windowTab == 0) showDetails = GUILayout.Toggle(showDetails, " Show details", toolbarToggleStyle);
             else
             {
-                if (GUILayout.Toggle(!sideBySide, "Overview", GUI.skin.button, GUILayout.Width(100))) SwitchTab(1, false);
-                if (GUILayout.Toggle(sideBySide, "Side by side", GUI.skin.button, GUILayout.Width(110))) SwitchTab(1, true);
+                if (GUILayout.Toggle(!sideBySide, "Overview", toolbarButtonStyle, GUILayout.Width(Mathf.Round(96f * scale)))) SwitchTab(1, false);
+                if (GUILayout.Toggle(sideBySide, "Side by side", toolbarButtonStyle, GUILayout.Width(Mathf.Round(108f * scale)))) SwitchTab(1, true);
             }
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(Time.realtimeSinceStartup < copiedUntil ? "Copied" : "Copy", GUILayout.Width(90)))
+            if (GUILayout.Button("-", toolbarButtonStyle, GUILayout.Width(Mathf.Round(28f * scale))))
+                uiScale.Value = Mathf.Max(0.75f, Mathf.Round((scale - 0.1f) * 20f) / 20f);
+            GUILayout.Label(Mathf.RoundToInt(scale * 100f) + "%", toolbarLabelStyle, GUILayout.Width(Mathf.Round(44f * scale)));
+            if (GUILayout.Button("+", toolbarButtonStyle, GUILayout.Width(Mathf.Round(28f * scale))))
+                uiScale.Value = Mathf.Min(1.75f, Mathf.Round((scale + 0.1f) * 20f) / 20f);
+            GUILayout.Space(6);
+            if (GUILayout.Button(Time.realtimeSinceStartup < copiedUntil ? "Copied" : "Copy", toolbarButtonStyle, GUILayout.Width(Mathf.Round(84f * scale))))
             {
                 GUIUtility.systemCopyBuffer = ShownText();
                 copiedUntil = Time.realtimeSinceStartup + 2;
             }
-            if (GUILayout.Button("Open folder", GUILayout.Width(110)))
+            if (GUILayout.Button("Open folder", toolbarButtonStyle, GUILayout.Width(Mathf.Round(106f * scale))))
             {
                 string folder = Directory.Exists(ProfilesDirectory) ? ProfilesDirectory : ProfilerDirectory;
                 Directory.CreateDirectory(folder);
                 Application.OpenURL(new Uri(folder).AbsoluteUri);
             }
-            if (GUILayout.Button("Close", GUILayout.Width(90))) CloseWindow();
+            if (GUILayout.Button("Close", toolbarButtonStyle, GUILayout.Width(Mathf.Round(80f * scale)))) CloseWindow();
             GUILayout.EndHorizontal();
             if (windowTab == 1 && sideBySide) DrawRunPicker();
+            if (windowTab == 0 && lastResult != null)
+            {
+                GUILayout.Space(6);
+                if (visuals.Draw(windowRect.width - 28f, scale, showDetails)) RefreshResults();
+            }
+            else if (windowTab == 1)
+            {
+                GUILayout.Space(6);
+                visuals.DrawCompare(windowRect.width - 28f, scale);
+            }
             GUILayout.Space(6);
             DrawText();
-            GUI.DragWindow(new Rect(0, 0, 10000, 24));
+            GUI.DragWindow(new Rect(0, 0, 10000, Mathf.Round(24f * scale)));
         }
 
         // A toggle for each recent run; up to four are shown side by side.
@@ -683,6 +753,7 @@ namespace SailwindModProfiler
             windowTab = tab;
             sideBySide = side;
             scroll = Vector2.zero;
+            if (windowTab == 1) RefreshResults();
         }
 
         // One line in the top-left corner whenever the profiler is doing anything, so it is never unclear

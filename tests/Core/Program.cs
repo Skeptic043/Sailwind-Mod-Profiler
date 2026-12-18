@@ -19,6 +19,7 @@ internal static class Program
         CheckNestingAndHookShare();
         CheckStutters();
         CheckRunHistory();
+        CheckVisualsAndCensus();
         var profiler = new ProfilerAccumulator(methodCapacity: 8, pluginCapacity: 4, frequency: 1_000_000);
         int plugin = profiler.RegisterPlugin("personal", "Personal");
         int outer = profiler.RegisterMethod(plugin, "Personal.Plugin.Update");
@@ -514,18 +515,39 @@ internal static class Program
                 lines.Contains("  15 Dec 21:10   Frames    8.3     7.8-8.8     4         1") &&
                 lines.Contains(RunHistory.HookNote),
                 "runs are listed in one table, with hooked frame times marked");
-            string flat = string.Join(" ", compare.Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            Check(flat.Contains("21:10 \u2192 21:17 not compared, different Detail \u00b7 added Kemy's Furniture 1.7.1 \u00b7 " +
-                    "updated Sailwind Console 1.1.1 to 1.1.2") && !flat.Contains("+1.3 ms"),
-                "the comparison names mod changes and does not compare frame times across Detail settings");
+            Check(lines.Contains("  15 Dec 21:10 \u2192 21:17") &&
+                lines.Contains("    - Detail changed: Frames \u2192 Boundary (frame times not compared across Detail modes)") &&
+                lines.Contains("    - added Kemy's Furniture 1.7.1") &&
+                lines.Contains("    - updated Sailwind Console 1.1.1 to 1.1.2") &&
+                !compare.Contains("+1.3 ms"),
+                "the comparison lists mod changes as bullets and notes Detail changes without comparing frame times");
             RunSummary earliest = Run("profile-20261215-210500", 5, "Frames", 8.0, 3.4, 58);
             RunSummary later = Run("profile-20261215-212000", 20, "Frames", 9.8, 4.4, 61);
-            string sameDetail = string.Join(" ", RunHistory.Compare(new[] { later, older, earliest }, 0.1)
-                .Split(new[] { '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            Check(sameDetail.Contains("21:05 \u2192 21:10 +0.3 ms, within range") &&
-                sameDetail.Contains("21:10 \u2192 21:20 +1.5 ms \u00b7 removed Sailwind") &&
-                !sameDetail.Contains(RunHistory.HookNote.Trim()),
-                "frame differences smaller than each run's own variation are labelled");
+            later.Time = new DateTime(2026, 12, 16, 14, 15, 0);
+            string[] sameDetailLines = RunHistory.Compare(new[] { later, older, earliest }, 0.1)
+                .Replace("\r\n", "\n").Split('\n');
+            Check(sameDetailLines.Contains("  15 Dec 21:05 \u2192 21:10") &&
+                sameDetailLines.Contains("    - Frame time: +0.3 ms slower (8.0 \u2192 8.3 ms), within range") &&
+                sameDetailLines.Contains("  15 Dec 21:10 \u2192 16 Dec 14:15") &&
+                sameDetailLines.Contains("    - Frame time: +1.5 ms slower (8.3 \u2192 9.8 ms)") &&
+                sameDetailLines.Any(line => line.StartsWith("    - removed Sailwind") && line.EndsWith("1.1.1")) &&
+                !sameDetailLines.Contains(RunHistory.HookNote),
+                "frame differences show direction and span, and cross-day pairs include both dates");
+
+            BreakdownBar hookedBar = RunHistory.BuildBar(newer, 0.1);
+            BreakdownBar framesRunBar = RunHistory.BuildBar(older, 0.1);
+            Check(hookedBar.TotalMs == 9.6 &&
+                hookedBar.Segments.Any(s => s.Kind == BreakdownKind.Mod && s.Label == "Kemy's Furniture") &&
+                !hookedBar.Segments.Any(s => s.Label == "Sailwind Console") &&
+                hookedBar.Segments.Any(s => s.Kind == BreakdownKind.OtherMods) &&
+                hookedBar.Segments.Any(s => s.Kind == BreakdownKind.Hooks) &&
+                hookedBar.Segments.Any(s => s.Kind == BreakdownKind.Game) &&
+                hookedBar.Segments.Any(s => s.Kind == BreakdownKind.Render) &&
+                Math.Abs(hookedBar.Segments.Sum(s => s.Share) - 1.0) < 0.001 &&
+                framesRunBar.Segments.Length == 2 &&
+                framesRunBar.Segments[0].Kind == BreakdownKind.Game &&
+                framesRunBar.Segments[1].Kind == BreakdownKind.Render,
+                "saved run summaries build breakdown bars matching This run for both Boundary and Frames runs");
             Check(!compare.Contains("Furniture +") && !compare.Contains("1.1.2 +"), "mod costs are compared only between runs that both timed mods");
             Check(lines[0] == "For the most accurate results, compare profiler runs taken in the same place doing the same activities" &&
                 !compare.Contains("Repeat runs"), "the comparison advice comes first");
@@ -596,6 +618,183 @@ internal static class Program
     {
         registry.Sails[135] = Asset;
         registry.Other[5] = OtherAsset;
+    }
+
+    private static void CheckVisualsAndCensus()
+    {
+        const long Freq = 1_000_000;
+        var profiler = new ProfilerAccumulator(methodCapacity: 16, pluginCapacity: 4, frequency: Freq);
+        int heavy = profiler.RegisterPlugin("com.example.heavy", "Heavy Mod");
+        int light = profiler.RegisterPlugin("com.example.light", "Light Mod");
+        int[] heavyMethods = Enumerable.Range(0, 8)
+            .Select(i => profiler.RegisterMethod(heavy, "Heavy.Worker.Step" + i))
+            .ToArray();
+        int lightMethod = profiler.RegisterMethod(light, "Light.Tiny.Tick");
+        profiler.SetCapturing(true);
+
+        long now = 10_000;
+        profiler.EndFrame(now, 1, 0);
+        for (int frame = 0; frame < 200; frame++)
+        {
+            long frameStart = now;
+            // Heavy mod runs ~3 ms/frame across 8 methods; Light mod runs ~0.04 ms/frame.
+            for (int m = 0; m < heavyMethods.Length; m++)
+            {
+                long dur = (8 - m) * 80; // total 2880 us = 2.88 ms
+                var token = profiler.Enter(heavyMethods[m], now, true);
+                now += dur;
+                profiler.Exit(token, now);
+            }
+            var lightToken = profiler.Enter(lightMethod, now, true);
+            now += 40;
+            profiler.Exit(lightToken, now);
+
+            // Inject a mod stutter on frame 60, a GC stutter on frame 120, and a game stutter on frame 160.
+            int gc = 0;
+            if (frame == 60)
+            {
+                var spike = profiler.Enter(heavyMethods[0], now, true);
+                now += 40_000;
+                profiler.Exit(spike, now);
+            }
+            else if (frame == 120)
+            {
+                now += 35_000;
+                gc = 1;
+            }
+            else if (frame == 160)
+            {
+                now += 35_000;
+            }
+
+            long gameElapsed = (now - frameStart) + 4_000; // ~7 ms game phase normally
+            profiler.RecordGamePhase(gameElapsed);
+            now = frameStart + gameElapsed + 5_000; // +5 ms render
+            profiler.EndFrame(now, frame + 2, gc);
+        }
+
+        var result = new CaptureResult
+        {
+            Main = profiler.SnapshotSession(),
+            Background = profiler.SnapshotBackground(),
+            Frames = profiler.SnapshotFrames(),
+            Frequency = Freq,
+            ProfiledMods = 2,
+            ProfiledGuids = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "com.example.heavy", "com.example.light"
+            },
+            Census = new SceneCensusSnapshot
+            {
+                ActiveCloth = 14,
+                TotalCloth = 18,
+                AwakeRigidbodies = 25,
+                TotalRigidbodies = 190,
+                ActiveLights = 9,
+                PlayingAudio = 6,
+                TopPhysicsRoots = new[]
+                {
+                    new SceneRootCount { Name = "Dhow", Rigidbodies = 64 },
+                    new SceneRootCount { Name = "IslandPort", Rigidbodies = 42 }
+                }
+            }
+        };
+        var options = new ReportOptions { Title = "Test run", LoadedMods = 2, ThresholdMs = 0.1 };
+
+        // 1. Stacked frame bar
+        BreakdownBar frameBar = CaptureVisuals.BuildFrameBar(result, options);
+        Check(frameBar.Segments.Any(s => s.Kind == BreakdownKind.Mod && s.Label == "Heavy Mod") &&
+            !frameBar.Segments.Any(s => s.Label == "Light Mod") &&
+            frameBar.Segments.Any(s => s.Kind == BreakdownKind.OtherMods) &&
+            frameBar.Segments.Any(s => s.Kind == BreakdownKind.Game && s.MsPerFrame > 0) &&
+            frameBar.Segments.Any(s => s.Kind == BreakdownKind.Render && s.MsPerFrame > 0) &&
+            Math.Abs(frameBar.Segments.Sum(s => s.Share) - 1.0) < 0.001,
+            "frame breakdown bar lists mods above threshold, folds smaller mods into Other mods, and sums to 100%");
+
+        // 2. Per-mod method drill-down bar
+        BreakdownBar methodBar = CaptureVisuals.BuildModMethodBar(result, heavy, maxMethods: 6);
+        Check(methodBar.Segments.Length == 7 &&
+            methodBar.Segments[0].Label == "Worker.Step0" &&
+            methodBar.Segments[6].Kind == BreakdownKind.OtherMethods &&
+            Math.Abs(methodBar.Segments.Sum(s => s.Share) - 1.0) < 0.001,
+            "per-mod method bar shows top methods and folds the rest into Other methods");
+
+        // 3. Unhooked Frames run breakdown bar
+        var framesOnly = new CaptureResult
+        {
+            Main = new CaptureSnapshot(new MetricSnapshot[0], new MetricSnapshot[0], new int[0], new string[0],
+                new string[0], new string[0], 0, default),
+            Background = new CaptureSnapshot(new MetricSnapshot[0], new MetricSnapshot[0], new int[0], new string[0],
+                new string[0], new string[0], 0, default),
+            Frames = result.Frames,
+            Frequency = Freq,
+            Census = result.Census
+        };
+        BreakdownBar framesBar = CaptureVisuals.BuildFrameBar(framesOnly, options);
+        Check(framesBar.Segments.Length == 2 &&
+            framesBar.Segments[0].Kind == BreakdownKind.Game &&
+            framesBar.Segments[1].Kind == BreakdownKind.Render,
+            "Frames breakdown bar splits cleanly into Game and Render");
+
+        // 4. Post-capture timeline buckets & stutter attribution
+        TimelineView timeline = CaptureVisuals.BuildTimeline(result);
+        Check(timeline.Buckets.Length == 120 &&
+            timeline.Buckets.Any(b => b.StutterCause == TimelineCause.Mod && b.CulpritPlugin == heavy) &&
+            timeline.Buckets.Any(b => b.StutterCause == TimelineCause.GarbageCollection) &&
+            timeline.Buckets.Any(b => b.StutterCause == TimelineCause.GameOrRender),
+            "timeline caps at 120 buckets and attributes mod, GC, and game/render stutters");
+
+        // 5. Mod filter in CaptureReport.Details
+        string filtered = CaptureReport.Details(result, heavy);
+        string unfiltered = CaptureReport.Details(result);
+        Check(filtered.Contains("(filtered to Heavy Mod)") &&
+            filtered.Contains("Heavy.Worker.Step0") &&
+            !filtered.Contains("Light.Tiny.Tick") &&
+            unfiltered.Contains("Light.Tiny.Tick"),
+            "Details method tables filter cleanly to a selected mod while unfiltered details keep all mods");
+
+        // 6. Scene census in Summary, Details (both hooked and Frames), and RunSummary round-trip
+        string summary = CaptureReport.Summary(result, options);
+        string framesDetails = CaptureReport.Details(framesOnly);
+        Check(summary.Contains("Scene      14/18 cloth \u00b7 25/190 awake rigidbodies \u00b7 9 lights \u00b7 6 audio") &&
+            unfiltered.Contains("SCENE CENSUS") && unfiltered.Contains("64  Dhow") &&
+            framesDetails.Contains("SCENE CENSUS") && framesDetails.Contains("42  IslandPort"),
+            "scene census appears in Summary and Details for both hooked and Frames runs");
+
+        var withCensus = new RunSummary
+        {
+            Name = "profile-20261218-140000",
+            Time = new DateTime(2026, 12, 18, 14, 0, 0),
+            Detail = "Frames",
+            Frames = 200,
+            FrameMs = 12.0,
+            GamePhaseMs = 7.0,
+            SceneClothActive = 14,
+            SceneClothTotal = 18,
+            SceneRbAwake = 25,
+            SceneRbTotal = 190,
+            SceneLights = 9,
+            SceneAudio = 6
+        };
+        var withoutCensus = new RunSummary
+        {
+            Name = "profile-20261218-130000",
+            Time = new DateTime(2026, 12, 18, 13, 0, 0),
+            Detail = "Frames",
+            Frames = 200,
+            FrameMs = 11.5,
+            GamePhaseMs = 6.8
+        };
+        RunSummary reparsed = RunSummary.Parse(withCensus.Serialize());
+        string side = RunHistory.SideBySide(new[] { withoutCensus, withCensus }, 0.1);
+        Check(reparsed != null && reparsed.HasSceneCensus &&
+            reparsed.SceneClothActive == 14 && reparsed.SceneClothTotal == 18 &&
+            reparsed.SceneRbAwake == 25 && reparsed.SceneRbTotal == 190 &&
+            reparsed.SceneLights == 9 && reparsed.SceneAudio == 6 &&
+            side.Contains("  Cloth        -             14/18") &&
+            side.Contains("  Rigidbodies  -             25/190") &&
+            side.Contains("  Lights/Audio -             9 / 6"),
+            "scene census persists in .run summaries and compares cleanly alongside older runs");
     }
 
     private static void Check(bool condition, string name)
